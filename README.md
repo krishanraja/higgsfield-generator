@@ -5,6 +5,15 @@
 [![Skills](https://img.shields.io/badge/skills-9-blueviolet.svg)](#skills)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/higgsfield)
 
+> **This is Krish Raja's copy** of [`higgsfield-ai/skills`](https://github.com/higgsfield-ai/skills), at version 0.14.0. It exists so that Krish's agents
+> generate media by one method: read [`higgsfield-generate/SKILL.md`](./higgsfield-generate/SKILL.md) and
+> [`prompt-engineering.md`](./higgsfield-generate/references/prompt-engineering.md) before generating anything. A job here is done when the file asked for is delivered and
+> checked. On 21 December 2026 this copy held everything on upstream's `main`, plus Marketing Studio V2 and workflow
+> discovery guidance in `higgsfield-generate/references/workflows.md`. The install commands below fetch **upstream**, without those
+> additions; to use this copy, clone `https://github.com/krishanraja/higgsfield-generator.git` and run `./setup`.
+> To check for drift: `git fetch https://github.com/higgsfield-ai/skills.git main && git log --oneline HEAD..FETCH_HEAD`
+> (no output means up to date).
+
 AI agent skills for image/video generation and complete visual brand systems via [Higgsfield AI](https://higgsfield.ai), including Marketing Studio and Virality Predictor video scoring. Works with Claude Code, Cursor, Codex, and other AI coding agents that load Markdown-based skills.
 
 ## Install
