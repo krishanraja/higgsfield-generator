@@ -35,7 +35,7 @@ Works with Claude Code, Cursor, Codex, and any agent that picks up `~/.<agent>/s
 npx skills add higgsfield-ai/skills
 ```
 
-Installs all eight skills. The `skills` CLI auto-detects the host agent and writes each skill to the right path.
+Installs all nine skills. The `skills` CLI auto-detects the host agent and writes each skill to the right path.
 
 ## Option 2 — `gh skill install`
 
@@ -45,7 +45,7 @@ GitHub CLI v2.90+ extension. Same coverage as `npx skills`.
 gh skill install higgsfield-ai/skills
 ```
 
-Installs all eight skills.
+Installs all nine skills.
 
 ## Option 3 — Claude Code marketplace
 
@@ -56,7 +56,7 @@ Claude Code only. Inside Claude Code:
 /plugin install higgsfield@higgsfield
 ```
 
-Pulls the plugin manifest from `.claude-plugin/marketplace.json` and registers all eight skills, including `/higgsfield:higgsfield-brandkit`, `/higgsfield:higgsfield-youtube-thumbnail`, and `/higgsfield:higgsfield-websites`.
+Pulls the plugin manifest from `.claude-plugin/marketplace.json` and registers all nine skills, including `/higgsfield:higgsfield-brandkit`, `/higgsfield:higgsfield-youtube-thumbnail`, and `/higgsfield:higgsfield-websites`.
 
 ## Option 4 — Setup script
 
