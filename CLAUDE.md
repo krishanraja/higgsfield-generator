@@ -24,6 +24,9 @@ higgsfield-generator/                  # upstream: skills/
 ├── INSTALL_FOR_AGENTS.md              # agent-driven install runbook
 ├── CONTRIBUTING.md                    # PR workflow + checklist
 ├── CLAUDE.md                          # this file
+├── AGENTS.md                          # entry file for every agent (this copy only)
+├── NOW.md                             # where this copy stands (this copy only)
+├── docs/DECISIONS.md                  # decisions and failures (this copy only)
 ├── COOKBOOK.md                        # end-to-end recipes
 ├── VERSION                            # repo-wide version
 ├── LICENSE
@@ -37,6 +40,7 @@ higgsfield-generator/                  # upstream: skills/
 ├── .cursor-plugin/plugin.json         # Cursor
 ├── .github/
 │   ├── workflows/validate-skills.yml  # CI: frontmatter, version sync, refs, orphans
+│   ├── workflows/video-assembly.yml   # CI: video helper tests that need FFmpeg (this copy only)
 │   ├── ISSUE_TEMPLATE/
 │   ├── pull_request_template.md
 │   └── CODEOWNERS
