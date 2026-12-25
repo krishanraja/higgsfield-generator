@@ -8,9 +8,9 @@ Last verified: 2026-12-25
 
 Set by Krish on 25 December 2026, from a draft he was shown and said yes to. It is not reached yet. It is what every session in this repository works toward.
 
-Serves: the goal "The first name leaders say" in Krish's goals (ai-harness `state/goals.yaml`), and through it the Ikigai's "I see what is coming before it is obvious and make it legible to people while it still counts."
+Serves: the goal "Leaders name Mindmake first when asked who helps with AI", which is one of Krish's goals (they are kept in ai-harness `state/goals.yaml`). It makes the pictures, video and sound that Krish's other projects publish. The goal comes from this line of his Ikigai, which is his written purpose, in his own words: "I see what is coming before it is obvious and make it legible to people while it still counts."
 
-Job: one good way for every engine to make pictures, video and sound.
+Job: give all of Krish's projects one good way to make pictures, video and sound.
 
 ## The number
 
