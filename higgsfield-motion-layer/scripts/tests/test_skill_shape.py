@@ -91,6 +91,19 @@ class Shape(unittest.TestCase):
             self.assertIn(f"`{verb}`", text)
         self.assertIn("199c12c", text)
         self.assertIn("Apache", text)
+        # The commit id is where the source was read. It is not offered as proof of what npm installs.
+        self.assertIn("carries no commit id", text)
+        self.assertIn("package-lock.json", text)
+
+    def test_the_package_count_in_the_notes_is_the_lock_file_s(self):
+        packages = json.loads((SKILL / "hyperframes-pin" / "package-lock.json").read_text())["packages"]
+        named = {name: entry for name, entry in packages.items() if name}
+        optional = sum(1 for entry in named.values() if entry.get("optional"))
+        text = (SKILL / "references" / "hyperframes.md").read_text()
+        self.assertIn(f"The lock file lists {len(named)} packages. {optional} of them are optional", text)
+        tool = named["node_modules/hyperframes"]
+        self.assertEqual(tool["version"], ml_hyperframes.PIN_VERSION)
+        self.assertTrue(tool["integrity"].startswith("sha512-"))
 
     def test_every_example_is_marked_as_example_data(self):
         blocks = [(path.name, block) for path in DOCS for block in json_blocks(path)]

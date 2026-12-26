@@ -44,7 +44,7 @@ python3 "$SKILL_DIR/scripts/motion_layer.py" install --to "$HOME/.cache/higgsfie
 
 That folder is where the render step looks by default. To use another folder, pass `--hyperframes <folder>` to `render` and `run`, or set `MOTION_LAYER_HYPERFRAMES`.
 
-The command copies the three pin files into the folder and runs `npm ci --ignore-scripts` there. `npm ci` installs exactly what the lock file lists and checks every package against its recorded fingerprint. `--ignore-scripts` stops any package from running a program of its own while it installs. This is the only step in the skill that uses the internet, and it reaches the npm registry only. It is about 81 packages.
+The command copies the three pin files into the folder and runs `npm ci --ignore-scripts` there. `npm ci` installs exactly what the lock file lists and checks every package against its recorded fingerprint. `--ignore-scripts` stops any package from running a program of its own while it installs. This is the only step in the skill that uses the internet, and it reaches the npm registry only. The lock file lists 129 packages. 58 of them are optional, and most of those are builds for one kind of machine each. npm skips the builds that do not fit the machine it runs on, so fewer than 129 are installed in any one place.
 
 Never install HyperFrames with `npx`, with `npm install -g`, or from a version range. Each of those can bring a different version than the one this skill was tested with.
 
@@ -74,4 +74,4 @@ A newer HyperFrames is a decision, not a routine update, because a change in how
 
 ## Licence
 
-HyperFrames is licensed under the Apache License, Version 2.0. This skill installs it unchanged from npm and runs it as a separate program. None of its source code is copied into this repository. The version pinned here, 0.10.75, was read at commit `199c12c` of its repository.
+HyperFrames is licensed under the Apache License, Version 2.0. This skill installs it unchanged from npm and runs it as a separate program. None of its source code is copied into this repository. Its repository was read at commit `199c12c`, where the command-line package states version 0.10.75, the version pinned here. The package on npm carries no commit id, so nothing proves that it was built from that exact commit. What fixes the code that gets installed is the fingerprint of each package in `hyperframes-pin/package-lock.json`, which `npm ci` checks. The commit id is a place to start reading the source and no more than that.
