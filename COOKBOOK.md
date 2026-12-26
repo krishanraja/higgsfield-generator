@@ -225,6 +225,8 @@ Turn report.pdf into a one-minute vertical explainer in Spanish. Show me the ava
 
 Read the document before scripting; it is factual input, not generation media.
 
+To put a figure, a name or a place on screen exactly as written, follow with `higgsfield-motion-layer`: it lays titles, charts, maps and transitions over the assembled video before captions are burned. Generated scenes cannot be trusted to spell a name or show a number correctly.
+
 ---
 
 ## Recipe 5 — Build and Deploy a Browser Game
@@ -263,7 +265,7 @@ Publishing is separate (`higgsfield website publish`) and happens only when the 
 | Launch a campaign with the founder's face | #1 Brand Campaign | `higgsfield-soul-id` → `higgsfield-product-photoshoot` → `higgsfield-generate` |
 | Generate paid-social ads from a URL | #2 UGC Ad Batch | `higgsfield-generate` (Marketing Studio) |
 | Async team updates without recording | #3 Founder Video | `higgsfield-soul-id` → `higgsfield-generate` |
-| Turn a topic or document into a narrated explainer | #4 Narrated Explainer | `higgsfield-faceless-video` |
+| Turn a topic or document into a narrated explainer | #4 Narrated Explainer | `higgsfield-faceless-video`, then `higgsfield-motion-layer` for exact titles and figures |
 | Build and deploy a playable browser game | #5 Browser Game | `higgsfield-websites` (`--type game`) |
 
 ## Patterns these recipes share

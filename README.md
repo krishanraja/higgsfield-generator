@@ -2,14 +2,17 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 [![Version](https://img.shields.io/badge/version-0.14.0-green.svg)](./VERSION)
-[![Skills](https://img.shields.io/badge/skills-9-blueviolet.svg)](#skills)
+[![Skills](https://img.shields.io/badge/skills-10-blueviolet.svg)](#skills)
 [![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/higgsfield)
 
 > **This is Krish Raja's copy** of [`higgsfield-ai/skills`](https://github.com/higgsfield-ai/skills), at version 0.14.0. It exists so that Krish's agents
 > generate media by one method: read [`higgsfield-generate/SKILL.md`](./higgsfield-generate/SKILL.md) and
 > [`prompt-engineering.md`](./higgsfield-generate/references/prompt-engineering.md) before generating anything. A job here is done when the file asked for is delivered and
 > checked. On 21 December 2026 this copy held everything on upstream's `main`, plus Marketing Studio V2 and workflow
-> discovery guidance in `higgsfield-generate/references/workflows.md`. The install commands below fetch **upstream**, without those
+> discovery guidance in `higgsfield-generate/references/workflows.md`. Since 26 December 2026 it also keeps a record of
+> every generation and puts four safeguards in front of every paid job (`higgsfield-generate/references/generation-record.md`
+> and `paid-job-safeguards.md`), and it has one skill upstream does not: `higgsfield-motion-layer`, which lays exact titles,
+> charts, maps and transitions over a finished video. The install commands below fetch **upstream**, without those
 > additions; to use this copy, clone `https://github.com/krishanraja/higgsfield-generator.git` and run `./setup`.
 > To check for drift: `git fetch https://github.com/higgsfield-ai/skills.git main && git log --oneline HEAD..FETCH_HEAD`
 > (no output means up to date).
@@ -68,8 +71,9 @@ More options in [INSTALL.md](./INSTALL.md). Agent-driven install (paste into you
 | [`higgsfield-faceless-video`](./higgsfield-faceless-video) | `/higgsfield:higgsfield-faceless-video` | Create faceless explainers, stories, documentaries, and children's music videos. |
 | [`higgsfield-video-explainer`](./higgsfield-video-explainer) | `/higgsfield:higgsfield-video-explainer` | Compatibility entry for faceless explainers. |
 | [`higgsfield-youtube-thumbnail`](./higgsfield-youtube-thumbnail) | `/higgsfield:higgsfield-youtube-thumbnail` | Create truthful, high-impact YouTube thumbnails and vertical video covers with identity-preserving references, controlled variants, focused edits, and optional text-overlay guidance. |
+| [`higgsfield-motion-layer`](./higgsfield-motion-layer) | `/higgsfield:higgsfield-motion-layer` | Lay exact titles, lower thirds, bar and line charts, a counted number, maps and transitions over a finished video. Each is drawn in code as a transparent layer, rendered on your machine with HyperFrames pinned to one version, and placed with FFmpeg. It spends no credits. This skill is in this copy only. |
 
-The skills chain: train Soul → use the reference id in `generate` (including Marketing Studio jobs). `brandkit` chains Recraft, Seedream, GPT Image, and deterministic local tooling into one approval-aware identity system. `product-photoshoot` and `marketplace-cards` are self-contained — backend enhances prompts before submitting image jobs. `youtube-thumbnail` can follow any video workflow once its truthful topic and visual direction are known. `websites` chains with `generate` to embed bespoke hero images, video loops, and OG assets in the site.
+The skills chain: train Soul → use the reference id in `generate` (including Marketing Studio jobs). `brandkit` chains Recraft, Seedream, GPT Image, and deterministic local tooling into one approval-aware identity system. `product-photoshoot` and `marketplace-cards` are self-contained — backend enhances prompts before submitting image jobs. `youtube-thumbnail` can follow any video workflow once its truthful topic and visual direction are known. `websites` chains with `generate` to embed bespoke hero images, video loops, and OG assets in the site. `motion-layer` follows `faceless-video`: it lays exact graphics over the assembled video before captions are burned.
 
 ### Modes
 
@@ -118,6 +122,7 @@ The skills chain: train Soul → use the reference id in `generate` (including M
 | Image-to-video animation | `higgsfield-generate` | Prefer `seedance_2_5` with `--mode omni_reference --start-image`; `kling3_0_turbo` when the user asks for cheaper |
 | Build / edit / deploy a website, web app, landing page, or dashboard | `higgsfield-websites` | Full-stack React 19 + TanStack Start on Cloudflare; `higgsfield website create/repo-access/deploy` |
 | Create a narrated explainer from a topic or document | `higgsfield-faceless-video` | Generates scenes and narration, then assembles a finished video locally |
+| Add a title, a name, a chart, a map or a transition with exact words and figures to a finished video | `higgsfield-motion-layer` | Drawn in code as transparent layers and laid over the video locally; no credits spent |
 | Create a YouTube thumbnail or Shorts/Instagram video cover | `higgsfield-youtube-thumbnail` | Nano Banana Pro 4K main render, optional face/logo references, controlled variants, and Seedream tweaks |
 | Build and deploy a playable browser game | `higgsfield-websites` | `--type game`: game design, assets, implementation, QA, deploy, and optional publish |
 

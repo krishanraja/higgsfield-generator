@@ -1,10 +1,12 @@
 # Model Catalog
 
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+
 The full lineup of generation models available through Higgsfield. Each entry has its own sweet spot — pick the one that matches your brief. For the actual `--model` ID to pass to `higgsfield generate create`, run `higgsfield model list --json` and look up by display name.
 
 Preferred defaults for examples and quick-start guidance in this repo:
 - **Images/design/text:** `gpt_image_2_6` (general/high-fidelity) and `nano_banana_flash` (Nano Banana 2, character/cartoon). The id `nano_banana_2` resolves to Nano Banana Pro.
-- **Video:** `seedance_2_5` (SOTA all-purpose video).
+- **Video:** `seedance_2_5` (SOTA all-purpose video). The live list on 26 Dec 2026 showed Seedance 2.6 as the newer default; it is not used here until confirmed (see "Seen in the live list, not yet confirmed").
 - **Character/stylized image work:** `text2image_soul_v2`.
 - **Ads/UGC/product demos:** `marketing_studio_video` or `marketing_studio_image`.
 - **Audio:** `seed_audio` (general text-to-audio, voice-style, SFX, ambience, and music-like audio).
@@ -73,6 +75,48 @@ Also available but not profiled here — use them when the user names them, and 
 - **Image:** `grok_image_2_0`, `seedream_5_0_flash`, `openai_hazel`.
 - **Video:** `minimax_h3`, `minimax_h3_max`, `wan3_0`, `wan3_0_prime`, `seedance_2_0_mini`, `flux_3_video`, `flux_3_video_edit`, `kling_video_edit`, `happy_horse_video`.
 - **Audio (TTS):** `inworld_text_to_speech`, `qwen_audio_tts`, `text2speech_v2`.
+
+---
+
+## Seen in the live list, not yet confirmed
+
+Higgsfield's live model list was read on 26 December 2026 through the Higgsfield connector, not through the `higgsfield` command-line tool. It held about 80 model ids that this catalogue does not name. The 15 below are the ones that were written down. The command-line tool was not installed or signed in when this section was written, so none of them has been confirmed with `higgsfield model list`, and the connector and the tool may not use the same names.
+
+Until an id is confirmed:
+
+- Use it only when the user names it or asks for exactly what it does.
+- Run `higgsfield model get <id> --json` first. If that fails, the id is not available through the tool; say so and offer a profiled model.
+- Read its media roles, lengths, shapes and sizes from that reply. None of them is recorded here.
+- Do not treat it as a default. Seedance 2.5 stays the default video model in this skill until `seedance_2_6` is confirmed and its settings are read.
+
+| Model id | Kind | What the live list showed | Status |
+|---|---|---|---|
+| `seedance_2_6` | video | Seedance 2.6. The live list showed it as the model that `auto` picks for video. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `kling4_0` | video | Kling 4.0. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `kling_4_5_preview` | video | Id only. By its name, a preview of Kling 4.5. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `gemini_omni_flash_1_2` | video | Id only. By its name, the release after Gemini Omni Flash 1.1. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `muse_video_2_0` | video | Id only. Its purpose was not read. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `intone` | video | Lip-sync, listed as Intone. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `sync_so` | video | Lip-sync, listed as Sync Lipsync 3. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `depth_anything_video` | video | Depth maps made from a video. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `topaz_video` | video | Topaz upscaling for video. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `nano_banana_3` | image | Nano Banana 3. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `nano_banana_3_layer_separation` | image | Layer separation: one picture split into layers. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `seedream_5_5` | image | Id only. By its name, the release after Seedream 5.0. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `ideogram_4_6` | image | Ideogram 4.6. The live list also showed Ideogram 4.5, whose id was not read. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `ideogram_vector` | image | Vector (SVG) output from Ideogram. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+| `flux_3_image` | image | FLUX 3 for images. | seen in the live list on 26 Dec 2026, not yet confirmed with the CLI |
+
+The live list also showed these by description, with no id written down: image decompose, background removal, motion control, dubbing, and music from ElevenLabs. Find their ids with `higgsfield model list` before using them.
+
+To confirm this section, sign in, save the live list and compare it with these notes:
+
+```bash
+higgsfield model list --json > models.json
+python3 "$SKILL_DIR/scripts/check_model_notes.py" --models models.json
+```
+
+The script lists every live id these notes do not name, every id above that the live list now confirms, and every id above that the live list does not hold. It also lists any id above that these notes already use as a default or in a routing rule, which must not happen before the id is confirmed. Move a confirmed id into the tables above with its purpose and provider, add its media roles to `media-inputs.md`, and remove an id the tool does not hold.
 
 ---
 

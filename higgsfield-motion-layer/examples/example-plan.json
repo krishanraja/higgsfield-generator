@@ -1,0 +1,15 @@
+{
+  "note": "Every name, figure and place in this file is example data, made up to show the format. Nothing here is a real person, a real measurement or a real route.",
+  "piece": "example-piece",
+  "captions": true,
+  "layers": [
+    {"id": "opening", "kind": "title", "at": 0.5, "duration": 4, "text": "Example title for a test video", "sub": "Example subtitle", "animation": "words"},
+    {"id": "speaker", "kind": "lower_third", "at": {"block": 2, "offset": 1}, "duration": 5, "name": "Example Name", "role": "Example role, Example Organisation"},
+    {"id": "sales", "kind": "bar_chart", "at": {"block": 3, "offset": 0.5}, "duration": 7, "title": "Example chart of made-up units", "bars": [{"label": "Example A", "value": 42.5}, {"label": "Example B", "value": 31.0}, {"label": "Example C", "value": 18.2}], "highlight": "Example A", "decimals": 1, "suffix": " units", "example_data": true},
+    {"id": "trend", "kind": "line_chart", "at": {"block": 4, "offset": 0.5}, "duration": 7, "title": "Example trend of made-up values", "x": ["Step 1", "Step 2", "Step 3", "Step 4", "Step 5"], "series": [{"name": "Example line one", "values": [10, 14, 13, 19, 24]}, {"name": "Example line two", "values": [8, 9, 12, 12, 15]}], "callout": {"line": 1, "point": 5}, "example_data": true},
+    {"id": "figure", "kind": "stat", "at": {"block": 5, "offset": 1}, "duration": 5, "value": 1234.5, "decimals": 1, "suffix": " km", "label": "Example distance, made up", "example_data": true},
+    {"id": "route", "kind": "map", "at": {"block": 6, "offset": 0.5}, "duration": 8, "title": "Example route between two made-up stops", "bounds": [-12, 34, 32, 62], "highlight": ["Germany"], "pins": [{"label": "Example stop one", "lon": -3.7, "lat": 40.4}, {"label": "Example stop two", "lon": 13.4, "lat": 52.5}], "route": true, "example_data": true},
+    {"id": "join-1", "kind": "transition", "cut": 1, "style": "wipe", "color": "#101418"},
+    {"id": "join-3", "kind": "transition", "cut": 3, "style": "iris", "duration": 1.0}
+  ]
+}

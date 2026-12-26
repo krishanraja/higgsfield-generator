@@ -1,5 +1,7 @@
 # Avatars
 
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+
 ## Preset vs Custom
 
 | | Preset | Custom |

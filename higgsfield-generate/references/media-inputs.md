@@ -1,6 +1,10 @@
 # Media Inputs
 
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+
 How to pass reference images, videos, audio, and videos for analysis. Mirrored from MCP server media-handling logic.
+
+The roles below were last checked against the command-line tool when upstream wrote them. On 26 Dec 2026 the tool was not installed or signed in here, so this copy's refresh added only the section "Models whose inputs are not recorded yet"; no existing row was re-read.
 
 ## Path or UUID — both work
 
@@ -58,6 +62,18 @@ For a single-start-frame model such as `grok_video_v15`, `--image` can be shorth
 ```bash
 higgsfield model get <model_id>   # shows the accepted media roles for this model
 ```
+
+## Models whose inputs are not recorded yet
+
+These model ids were seen in the live list on 26 Dec 2026, not yet confirmed with the CLI: `seedance_2_6`, `kling4_0`, `kling_4_5_preview`, `gemini_omni_flash_1_2`, `muse_video_2_0`, `intone`, `sync_so`, `depth_anything_video`, `topaz_video`, `nano_banana_3`, `nano_banana_3_layer_separation`, `seedream_5_5`, `ideogram_4_6`, `ideogram_vector`, `flux_3_image`.
+
+Their media roles are not in the table above, because they have not been read from the command-line tool. Before passing media to any of them:
+
+1. Run `higgsfield model get <model_id> --json` and read the accepted roles from the reply. If the command fails, the id is not available through the tool.
+2. Give the media the job needs. A lip-sync model (`intone`, `sync_so`) needs the face and one voice recording. A model that works on existing media (`nano_banana_3_layer_separation`, `depth_anything_video`, `topaz_video`) needs that picture or video. `paid-job-safeguards.md` lists the job types and the exact message when an input is missing.
+3. Use only the flags the reply names. Do not guess a role from a similar model.
+
+When a model here is confirmed, add its row to the table above and remove it from this list. `model-catalog.md` says how to confirm them.
 
 ## Multiple images
 
@@ -122,6 +138,20 @@ higgsfield generate create mirelo_text_to_audio \
   --prompt "glass breaking in a large hall" \
   --duration 4 \
   --wait
+```
+
+## Virality Predictor reply shape
+
+A good final shape for a Virality Predictor (`brain_activity`) result:
+
+```text
+Overall score: 44/100
+Peak hook: 49% at 1s
+Sustain: 89%
+Strongest region: Visual Cortex
+Risk: Default Mode is high, which can indicate mind-wandering.
+
+Open report: <report_url>
 ```
 
 ## Schema mismatches

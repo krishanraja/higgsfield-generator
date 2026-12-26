@@ -105,7 +105,7 @@ esac
 
 [ -n "$TARGET_OVERRIDE" ] && TARGET_DIR="$TARGET_OVERRIDE"
 
-SKILLS=(higgsfield-generate higgsfield-soul-id higgsfield-product-photoshoot higgsfield-brandkit higgsfield-marketplace-cards higgsfield-websites higgsfield-faceless-video higgsfield-video-explainer higgsfield-youtube-thumbnail)
+SKILLS=(higgsfield-generate higgsfield-soul-id higgsfield-product-photoshoot higgsfield-brandkit higgsfield-marketplace-cards higgsfield-websites higgsfield-faceless-video higgsfield-video-explainer higgsfield-youtube-thumbnail higgsfield-motion-layer)
 
 ok "Detected host: $HOST"
 ok "Target install path: $TARGET_DIR/<skill-name>"

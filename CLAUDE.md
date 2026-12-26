@@ -13,6 +13,7 @@ higgsfield-product-photoshoot  →  self-contained, brand visuals via gpt_image_
 higgsfield-marketplace-cards  →  marketplace main, secondary, and A+ style images
 higgsfield-websites  →  build/edit/deploy full-stack sites via `higgsfield website …`
 higgsfield-faceless-video  →  narrated video assembled from audio and video blocks
+higgsfield-motion-layer  →  exact titles, charts, maps and transitions laid over a finished video (this copy only)
 ```
 
 ## Repository structure
@@ -40,18 +41,21 @@ higgsfield-generator/                  # upstream: skills/
 ├── .cursor-plugin/plugin.json         # Cursor
 ├── .github/
 │   ├── workflows/validate-skills.yml  # CI: frontmatter, version sync, refs, orphans
-│   ├── workflows/video-assembly.yml   # CI: video helper tests that need FFmpeg (this copy only)
+│   ├── workflows/video-assembly.yml   # CI: FFmpeg video tests, the generation record, paid-job safeguards, the motion layer (this copy only)
 │   ├── ISSUE_TEMPLATE/
 │   ├── pull_request_template.md
 │   └── CODEOWNERS
 ├── higgsfield-generate/
 │   ├── SKILL.md
+│   ├── scripts/                       # this copy only: paid_job.py, record_generation.py, check_model_notes.py, tests/
 │   └── references/
 │       ├── model-catalog.md
 │       ├── prompt-engineering.md
 │       ├── media-inputs.md
 │       ├── workflows.md
 │       ├── marketing-{ad-references,avatars,brand-kits,dtc-ads,modes,products,setup-items}.md
+│       ├── paid-job-safeguards.md     # this copy only
+│       ├── generation-record.md       # this copy only; the faceless-video skill carries the same file
 │       └── troubleshooting.md
 ├── higgsfield-soul-id/
 │   ├── SKILL.md
@@ -78,6 +82,13 @@ higgsfield-generator/                  # upstream: skills/
 │   ├── SKILL.md
 │   ├── agents/
 │   └── references/
+├── higgsfield-motion-layer/           # this copy only
+│   ├── SKILL.md
+│   ├── scripts/                       # motion_layer.py and its tests
+│   ├── references/
+│   ├── hyperframes-pin/               # the one HyperFrames version it renders with, and its lock file
+│   ├── data/                          # the built-in map outline and where it comes from
+│   └── examples/
 ├── evals/                             # dev-only test infrastructure
 │   ├── README.md
 │   └── scenarios.md
@@ -106,6 +117,7 @@ For models:
 - Update `higgsfield-generate/references/model-catalog.md` with the model's purpose and provider.
 - Update `higgsfield-generate/references/media-inputs.md` only for unusual media roles, transforms, single-media limits, video analysis, 3D, or audio.
 - Update `higgsfield-generate/SKILL.md` only when model routing/defaults change.
+- A model read from anywhere but the CLI goes in the catalog's "Seen in the live list, not yet confirmed" table with its dated label, and is never a default. Confirm with `higgsfield model list --json > models.json`, then `python3 higgsfield-generate/scripts/check_model_notes.py --models models.json`.
 
 For workflows:
 - FNF may call these "chains"; public docs and user-facing instructions call them "workflows".
@@ -114,6 +126,13 @@ For workflows:
 - Use public command shapes: `higgsfield generate workflow <workflow_name> ... --wait`, `higgsfield generate cost workflow <workflow_name> ...`, and `higgsfield generate get/wait <job_id>`.
 - Do not add workflow-only entries to `model-catalog.md`.
 - Discover public workflows with `higgsfield workflow list`; all listed workflows support `generate workflow`. Do not mention `game_character_creator` unless the CLI exposes it publicly and the user explicitly asks for it.
+
+## Paid jobs and the generation record (this copy only)
+
+- Every paid job follows the four safeguards in `higgsfield-generate/references/paid-job-safeguards.md`: media per job type, changed settings shown first, cost quoted first, waiting stopped on a real failure with the job id kept. `higgsfield-generate/scripts/paid_job.py` carries them.
+- Every generation is recorded with `record_generation.py` (piece, job id, model, credits, time) in `<out>.generations.jsonl` beside the assembly receipt; see `generation-record.md` in either skill. A published piece counts toward the North Star only when its public link is recorded there too.
+- `record_generation.py` and `generation-record.md` live in both `higgsfield-generate` and `higgsfield-faceless-video`, because skills install alone. Change one, copy it to the other; `test_generation_record.py` fails when they differ.
+- The tests use made-up jobs and a stand-in for the CLI. Never test these scripts against the real CLI: that spends credits.
 
 ## The 300-line rule
 
@@ -157,6 +176,7 @@ A single repo-wide version must match every skill and plugin manifest:
 - `higgsfield-brandkit/SKILL.md` — `version:` in frontmatter.
 - `higgsfield-websites/SKILL.md` — `version:` in frontmatter.
 - `higgsfield-youtube-thumbnail/SKILL.md` — `version:` in frontmatter.
+- `higgsfield-motion-layer/SKILL.md` — `version:` in frontmatter.
 - `.claude-plugin/marketplace.json` — `plugins[0].version`.
 - `.claude-plugin/plugin.json` — top-level `version`.
 - `.codex-plugin/plugin.json` — top-level `version`.
@@ -173,6 +193,7 @@ Skills communicate through return values, not implicit state.
 - `higgsfield-product-photoshoot` does not chain — it owns its own pipeline.
 - `higgsfield-marketplace-cards` does not chain by default; it can reuse an existing main image job through `--main-job`.
 - `higgsfield-faceless-video` owns narrated videos: live style selection, narration, scene generation, and local assembly. Generic short video generation stays in `higgsfield-generate`.
+- `higgsfield-motion-layer` follows a finished video and does not generate. It reads the assembly receipt `higgsfield-faceless-video` leaves beside its video, lays exact graphics over the video before captions are burned, and carries the generation record to the new file. It is the only skill that runs HyperFrames, pinned to one version, and it runs only that tool's render command: never its publish, share, cloud, auto or sign-in commands.
 - `higgsfield-websites` owns browser games (`--type game`): game-wide design, assets, build, verification, and deployment through `higgsfield website deploy`.
 
 When the user asks for both identity AND output in one request ("train Soul on these photos AND make a video of me"), run `higgsfield-soul-id` first, then `higgsfield-generate`. Don't batch-ask questions across skills — finish Soul, then start the video conversation.

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Usage: assemble_slides.sh --out final.mp4 --audio narration.wav --blocks N --manifest frames.txt [--music bed.mp3]
+# This copy also takes --piece NAME and --jobs FILE, and writes <out>.generations.jsonl: see references/generation-record.md.
 set -euo pipefail
 
 OUT="final.mp4"; BREATH="0.2"; MINSLIDE="1.0"; MAXHOLD="2.5"; MUSIC=""; MVOL="0.10"; BLOCKS=""; REQUESTED_SECONDS=""; DURATION_BLOCKS=""; MANIFEST=""; TIMELINE=""; FRAMES_DIR=""; ALLOWMM=0; AUDIO=""; ARGS=()
+PIECE=""; JOBS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -19,6 +21,8 @@ while [[ $# -gt 0 ]]; do
     --frames-dir) FRAMES_DIR="$2"; shift 2 ;;
     --subs) echo "ERROR: --subs was removed. Assemble first, then follow the bundled captions instructions using the clean voice takes and assembly receipt." >&2; exit 2 ;;
     --allow-mismatch) ALLOWMM=1; shift ;;
+    --piece) PIECE="$2"; shift 2 ;;   # this copy: the name written to the generation record
+    --jobs) JOBS="$2"; [[ -f "$JOBS" ]] || { echo "ERROR: --jobs file not found: $JOBS" >&2; exit 2; }; shift 2 ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -234,6 +238,7 @@ PY
   [[ -s "$POSTER_CANDIDATE" ]] && mv "$POSTER_CANDIDATE" "$POSTER"
   mv "$SIDE_CANDIDATE" "$SIDE"
   echo "ASSEMBLY-SIDECAR: $SIDE" >&2
+  bash "$(dirname "${BASH_SOURCE[0]}")/record_assembly.sh" "$OUT" "$PIECE" "$JOBS" "$TIMELINE" || true
   [[ -s "$POSTER" ]] && echo "POSTER: $POSTER" >&2
   echo "DONE: $OUT  (ONE file, ${frames} frames, narration ${ADUR}s, actual ${FDUR}s; decode-validated)" >&2
   exit 0
@@ -403,4 +408,5 @@ SIDE="${OUT}.assembly.json"
   printf '],"ts":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$SIDE"
 echo "ASSEMBLY-SIDECAR: $SIDE" >&2
+bash "$(dirname "${BASH_SOURCE[0]}")/record_assembly.sh" "$OUT" "$PIECE" "$JOBS" "$TIMELINE" || true
 echo "DONE: $OUT  (ONE file, ${pairs} slides, ${TCUM}s total, actual ${FDUR}s; decode-validated)" >&2

@@ -1,3 +1,6 @@
 .DS_Store
 *.swp
 *.swo
+# Generation records belong in a piece's working folder, never in this repository.
+*.generations.jsonl
+__pycache__/

@@ -46,10 +46,12 @@
 # video thumbnail, and an ASSEMBLY SIDECAR (<out>.assembly.json)
 # with the per-take speech metrics used to align captions.
 #
+# This copy also takes --piece NAME and --jobs FILE, and writes <out>.generations.jsonl: see references/generation-record.md.
 # Requires: ffmpeg, ffprobe, curl, awk
 set -euo pipefail
 
 OUT="explainer.mp4"; CLIP=10; LAST=""; LAST_VISUAL_ONLY=0; MUSIC=""; MUSIC_VOL="0.10"; SFXVOL="0.12"; ARGS=()
+PIECE=""; JOBS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -59,6 +61,8 @@ while [[ $# -gt 0 ]]; do
     --music) MUSIC="$2"; shift 2 ;;
     --music-vol) MUSIC_VOL="$2"; shift 2 ;;   # HARD-CAPPED at 0.4 below — VO is always 1.0
     --sfx-vol) SFXVOL="$2"; shift 2 ;;        # clip's own diegetic audio under the voice
+    --piece) PIECE="$2"; shift 2 ;;   # this copy: the name written to the generation record
+    --jobs) JOBS="$2"; [[ -f "$JOBS" ]] || { echo "ERROR: --jobs file not found: $JOBS" >&2; exit 2; }; shift 2 ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -245,4 +249,5 @@ SIDE="${OUT}.assembly.json"
   printf '],"ts":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$SIDE"
 echo "ASSEMBLY-SIDECAR: $SIDE" >&2
+bash "$(dirname "${BASH_SOURCE[0]}")/record_assembly.sh" "$OUT" "$PIECE" "$JOBS" "" || true
 echo "DONE: $OUT ($pairs blocks, ${TOTAL}s total)" >&2

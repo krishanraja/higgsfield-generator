@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: assemble_partial_edit.sh --source source.mp4 --source-seconds N --requested-seconds N --manifest patches.json --out edited.mp4
+# This copy also takes --piece NAME and --jobs FILE, and writes <out>.generations.jsonl: see references/generation-record.md.
 set -euo pipefail
 
 SOURCE=""
@@ -9,6 +10,7 @@ REQUESTED_SECONDS=""
 MANIFEST=""
 OUT=""
 
+PIECE=""; JOBS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source) SOURCE="$2"; shift 2 ;;
@@ -17,6 +19,8 @@ while [[ $# -gt 0 ]]; do
     --requested-seconds) REQUESTED_SECONDS="$2"; shift 2 ;;
     --manifest) MANIFEST="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
+    --piece) PIECE="$2"; shift 2 ;;   # this copy: the name written to the generation record
+    --jobs) JOBS="$2"; [[ -f "$JOBS" ]] || { echo "ERROR: --jobs file not found: $JOBS" >&2; exit 2; }; shift 2 ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ERROR: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -299,3 +303,4 @@ pathlib.Path(output_path).write_text(json.dumps(payload, indent=2) + "\n")
 PY
 
 echo "OK: $OUT (${ACTUAL_SECONDS}s); sidecar: $OUT.assembly.json" >&2
+bash "$(dirname "${BASH_SOURCE[0]}")/record_assembly.sh" "$OUT" "$PIECE" "$JOBS" "" || true
