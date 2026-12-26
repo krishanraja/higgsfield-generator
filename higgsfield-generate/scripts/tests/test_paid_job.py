@@ -29,6 +29,9 @@ with open(os.path.join(folder, "calls.log"), "a") as log:
 plan = json.load(open(os.path.join(folder, "plan.json")))
 key = " ".join(args[:2])
 step = plan.get(key, {"code": 1, "stderr": "unplanned call: " + key})
+for path, text in step.get("write", {}).items():
+    with open(path, "w") as damaged:
+        damaged.write(text)
 sys.stdout.write(step.get("stdout", ""))
 sys.stderr.write(step.get("stderr", ""))
 sys.exit(step.get("code", 0))
@@ -81,6 +84,19 @@ class PaidJobTest(unittest.TestCase):
 
     def rows(self):
         return [json.loads(line) for line in self.ledger.read_text().splitlines()]
+
+    def run_quote(self, *extra, approved="50"):
+        return self.run_cli("run", "--quote", str(self.quote), "--ledger", str(self.ledger),
+                            "--approved-credits", approved, *extra)
+
+    def rewrite_quote(self, **changes):
+        """Save a changed quote with a matching hash, as the quote command itself would."""
+        saved = {**json.loads(self.quote.read_text()), **changes}
+        saved["quote_sha256"] = paid_job.quote_hash(saved)
+        self.quote.write_text(json.dumps(saved))
+
+    def summary(self):
+        return paid_job.record.summarise(self.rows())
 
     # --- safeguard 1: the media each job type needs
 
@@ -205,10 +221,46 @@ class PaidJobTest(unittest.TestCase):
         edited = self.run_cli("run", "--quote", str(self.quote), "--ledger", str(self.ledger),
                               "--approved-credits", "42")
         self.assertIn("changed after it was made", edited.stderr)
-        self.quote.write_text(json.dumps({**saved, "quoted_at": "2026-01-01T00:00:00Z"}))
+        self.quote.write_text(json.dumps(saved))
+        self.rewrite_quote(quoted_at="2026-01-01T00:00:00Z")
         old = self.run_cli("run", "--quote", str(self.quote), "--ledger", str(self.ledger),
                            "--approved-credits", "42")
         self.assertIn("more than 30 minutes old", old.stderr)
+        self.rewrite_quote(quoted_at="2099-01-01T00:00:00Z")
+        future = self.run_quote(approved="42")
+        self.assertEqual(future.returncode, 2)
+        self.assertIn("dated in the future", future.stderr)
+        self.assertEqual(self.submitted(), [])
+
+    def test_a_change_to_any_part_of_the_quote_is_refused(self):
+        self.make_quote(["--prompt", "x", "--start-image", "a.png", "--duration", "30"])
+        saved = json.loads(self.quote.read_text())
+        self.assertEqual(saved["quote_sha256"], paid_job.quote_hash(saved))
+        edits = {"credits": 1, "changes": [], "quoted_at": "2099-01-01T00:00:00Z",
+                 "piece": "another piece", "job_type": "text_to_image", "model": "other_model",
+                 "workflow": True, "schema_read": False}
+        self.assertEqual(set(edits) | {"flags"}, set(paid_job.QUOTE_FIELDS))
+        for field, value in edits.items():
+            self.quote.write_text(json.dumps({**saved, field: value}))
+            refused = self.run_quote("--accept-changes", approved="1")
+            self.assertEqual(refused.returncode, 2, field)
+            self.assertIn("changed after it was made", refused.stderr, field)
+        self.assertEqual(self.submitted(), [])
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_quote_that_is_not_whole_is_refused_in_a_plain_sentence(self):
+        self.make_quote()
+        for change in ({"flags": "--prompt x"}, {"credits": "many"}, {"credits": -1},
+                       {"job_type": "made_up"}, {"quoted_at": "soon"}, {"changes": ["x"]}):
+            self.rewrite_quote(**change)
+            refused = self.run_quote()
+            self.assertEqual(refused.returncode, 2, change)
+            self.assertIn("is not complete. Quote the job again; nothing was submitted.",
+                          refused.stderr, change)
+            self.assertNotIn("Traceback", refused.stderr)
+            self.make_quote()
+        self.quote.write_text("not json")
+        self.assertIn("There is no quote at", self.run_quote().stderr)
         self.assertEqual(self.submitted(), [])
 
     def test_a_job_with_no_quote_needs_the_person_to_agree(self):
@@ -238,9 +290,185 @@ class PaidJobTest(unittest.TestCase):
         self.assertNotIn("--wait", self.submitted()[0])
         first, last = self.rows()[0], self.rows()[-1]
         self.assertEqual((first["status"], first["job_id"]), ("submitted", "job-1"))
+        # The quote is kept as the quote. It is not written as the credits used.
         self.assertEqual((last["status"], last["credits"], last["credits_source"],
                           last["quoted_credits"], last["piece"]),
-                         ("completed", 42, "quote", 42, "sample piece"))
+                         ("completed", None, "unknown", 42, "sample piece"))
+        totals = self.summary()
+        self.assertEqual((totals["credits"], totals["credits_quoted"],
+                          totals["credits_quoted_generations"], totals["credits_unknown"]),
+                         (0, 42, 1, 0))
+
+    # --- nothing is submitted until it can be recorded; nothing submitted is ever lost
+
+    def test_a_damaged_record_stops_the_job_before_it_is_submitted(self):
+        self.make_quote()
+        self.ledger.write_text("this line is not JSON\n")
+        self.plan({"generate create": out(["job-1"])})
+        refused = self.run_quote()
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("Line 1 of", refused.stderr)
+        self.assertIn("nothing was submitted.", refused.stderr)
+        self.assertNotIn("nothing was written", refused.stderr)
+        self.assertEqual(self.calls()[2:], [], "no call may follow the quote's two calls")
+        self.assertEqual(self.submitted(), [])
+        self.assertEqual(self.ledger.read_text(), "this line is not JSON\n")
+
+    def test_a_record_that_cannot_be_written_stops_the_job_before_it_is_submitted(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"])})
+        blocker = self.folder / "a-file-not-a-folder"
+        blocker.write_text("x")
+        for ledger in (blocker / "deeper" / "ledger.jsonl", self.folder):
+            refused = self.run_cli("run", "--quote", str(self.quote), "--ledger", str(ledger),
+                                   "--approved-credits", "50")
+            self.assertEqual(refused.returncode, 2, ledger)
+            self.assertIn("cannot be written", refused.stderr)
+            self.assertIn("Nothing was submitted.", refused.stderr)
+        self.assertEqual(self.submitted(), [])
+
+    def test_a_blank_piece_or_model_is_refused_when_quoting_and_when_running(self):
+        for piece, model in ((" ", "sample_video"), ("sample piece", " "),
+                             ("two\nlines", "sample_video")):
+            self.plan({"model get": out(SCHEMA), "generate cost": out({"credits": 42})})
+            quoted = self.run_cli("quote", "--piece", piece, "--model", model, "--job-type",
+                                  "image_to_video", "--out", str(self.quote), "--", *REQUEST)
+            self.assertEqual(quoted.returncode, 2, (piece, model))
+            self.assertIn("Nothing was submitted.", quoted.stderr)
+            self.assertFalse(self.quote.exists())
+        self.assertEqual(self.calls(), [])
+        self.make_quote()
+        self.rewrite_quote(piece=" ")
+        self.plan({"generate create": out(["job-1"])})
+        refused = self.run_quote()
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("The piece is missing", refused.stderr)
+        self.assertIn("Nothing was submitted.", refused.stderr)
+        self.assertEqual(self.submitted(), [])
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_record_that_breaks_after_submission_never_hides_the_job(self):
+        self.make_quote()
+        self.plan({"generate create": {**out(["job-1"]),
+                                       "write": {str(self.ledger): "damaged after the check\n"}},
+                   "generate wait": out([{"id": "job-1", "status": "completed"}])})
+        done = self.run_quote()
+        self.assertEqual(done.returncode, 6, done.stdout + done.stderr)
+        self.assertIn("Submitted 1 job(s): job-1.", done.stdout)
+        self.assertNotIn("Each id is kept in", done.stdout)
+        self.assertIn("Job job-1 is complete.", done.stdout)
+        self.assertIn("could not be written", done.stderr)
+        self.assertIn("The job is not lost.", done.stderr)
+        kept = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+        self.assertEqual([(row["job_id"], row["status"]) for row in kept],
+                         [("job-1", "submitted"), ("job-1", "completed")])
+        self.assertEqual(self.ledger.read_text(), "damaged after the check\n")
+        self.assertEqual(len(self.submitted()), 1)
+
+    def test_no_ending_after_a_submission_uses_the_nothing_was_submitted_code(self):
+        self.make_quote()
+        wait_steps = [out([{"id": "job-1", "status": "completed"}]),
+                      out([{"id": "job-1", "status": "failed"}]),
+                      {"code": 1, "stderr": "Timeout after 10m"},
+                      {"stdout": "{not json", "code": 0},
+                      out([{"id": "job-1", "status": "two\nlines", "job_set_type": ""}])]
+        for damage in (False, True):
+            for step in wait_steps:
+                self.ledger.unlink(missing_ok=True)
+                create = out(["job-1"])
+                if damage:
+                    create = {**create, "write": {str(self.ledger): "damaged\n"}}
+                self.plan({"generate create": create, "generate wait": step,
+                           "generate get": {"code": 1, "stderr": "connection reset"}})
+                done = self.run_quote()
+                self.assertNotEqual(done.returncode, 2, (damage, step, done.stderr))
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertIn("job-1", done.stdout)
+
+    # --- the status decides, not a word inside the job's own JSON
+
+    def test_a_failure_word_inside_the_prompt_does_not_fail_a_running_job(self):
+        echoed = {"id": "job-1", "status": "in_progress", "params": {
+            "prompt": "a moderately lit room, insufficient light, nsfw filter off, HTTP 403, "
+                      "content policy, accepts only daylight"}}
+        for code in (0, 1):
+            self.assertEqual(paid_job.classify(code, json.dumps(echoed), "")[0], "unfinished")
+            self.assertEqual(paid_job.classify(code, json.dumps([echoed]), "Timeout after 10m"),
+                             ("unfinished", "its status is in_progress; Timeout after 10m"))
+        self.assertEqual(paid_job.classify(1, json.dumps(echoed), "Session expired.")[0], "failed")
+        self.assertEqual(paid_job.classify(1, json.dumps({**echoed, "status": "nsfw"}), "")[0],
+                         "failed")
+        for harmless in ("a moderately lit room", "insufficient light in the scene",
+                         "the nsfwish word"):
+            self.assertEqual(paid_job.classify(1, "", harmless)[0], "unfinished", harmless)
+        for real in ("Content moderation blocked this", "Insufficient credits", "NSFW"):
+            self.assertEqual(paid_job.classify(1, "", real)[0], "failed", real)
+        done = self.run_quoted({"code": 1, "stdout": json.dumps(echoed)})
+        self.assertEqual(done.returncode, 5, done.stdout + done.stderr)
+        self.assertIn("has not finished", done.stdout)
+        self.assertIn("do not submit it again", done.stdout)
+        self.assertNotIn("failed and waiting has stopped", done.stdout)
+        self.assertEqual(self.rows()[-1]["status"], "running")
+
+    # --- one quote is counted once, and every word for finished counts
+
+    def test_a_quote_for_several_jobs_is_counted_once(self):
+        ids = ["job-1", "job-2", "job-3"]
+        done = self.run_quoted(out([{"id": i, "status": "completed"} for i in ids]),
+                               create=out(ids))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("The quote of 42 credit(s) covers all 3 jobs together. "
+                      "It is recorded once, on job job-1.", done.stdout)
+        last = paid_job.record.current_jobs(self.rows())
+        self.assertEqual((last["job-1"]["quoted_credits"], last["job-1"]["quote_covers_jobs"]),
+                         (42, 3))
+        for other in ids[1:]:
+            self.assertNotIn("quoted_credits", last[other])
+            self.assertEqual(last[other]["quote_shared_with"], "job-1")
+            self.assertIsNone(last[other]["credits"])
+        totals = self.summary()
+        self.assertEqual((totals["completed"], totals["credits"], totals["credits_quoted"],
+                          totals["credits_unknown"]), (3, 0, 42, 2))
+        submitted = [row for row in self.rows() if row["status"] == "submitted"]
+        self.assertEqual([row.get("quoted_credits") for row in submitted], [42, None, None])
+
+    def test_every_word_for_finished_is_recorded_as_completed(self):
+        for word in sorted(paid_job.record.FINISHED_WORDS) + ["Succeeded"]:
+            self.ledger.unlink(missing_ok=True)
+            done = self.run_quoted(out([{"id": "job-1", "status": word, "credits": 40}]))
+            self.assertEqual(done.returncode, 0, word)
+            self.assertIn("Job job-1 is complete.", done.stdout)
+            last = self.rows()[-1]
+            self.assertEqual(last["status"], "completed", word)
+            if word.lower() != "completed":
+                self.assertEqual(last["reported_status"], word.lower())
+            totals = self.summary()
+            self.assertEqual((totals["completed"], totals["credits"], totals["credits_quoted"]),
+                             (1, 40, 0), word)
+
+    def test_waiting_again_carries_the_quote_and_cannot_undo_a_finished_job(self):
+        request = ["--prompt", "x", "--start-image", "a.png", "--duration", "30"]
+        self.make_quote(request)
+        self.plan({"generate create": out(["job-1"]),
+                   "generate wait": {"code": 1, "stderr": "Timeout after 10m"}})
+        self.assertEqual(self.run_quote("--accept-changes").returncode, 5)
+        rejoin = ("rejoin", "--job-id", "job-1", "--piece", "sample piece", "--model",
+                  "sample_video", "--ledger", str(self.ledger))
+        self.plan({"generate wait": out({"id": "job-1", "status": "succeeded"})})
+        self.assertEqual(self.run_cli(*rejoin).returncode, 0)
+        last = self.rows()[-1]
+        self.assertEqual((last["status"], last["quoted_credits"], last["credits"]),
+                         ("completed", 42, None))
+        self.assertEqual(last["adjustments"][0]["key"], "duration")
+        self.plan({"generate wait": {"code": 1, "stderr": "connection reset by peer"}})
+        self.assertEqual(self.run_cli(*rejoin).returncode, 5)
+        self.assertEqual(self.rows()[-1]["status"], "running")
+        totals = self.summary()
+        self.assertEqual((totals["completed"], totals["credits_quoted"]), (1, 42))
+        self.ledger.write_text("damaged\n")
+        blocked = self.run_cli(*rejoin)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("Fix the record first", blocked.stderr)
 
     def test_a_failed_job_stops_at_once_and_keeps_the_id(self):
         for step in (out([{"id": "job-1", "status": "failed"}]),

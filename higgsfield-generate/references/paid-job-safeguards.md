@@ -7,7 +7,7 @@ A generation spends credits the moment it is submitted. These four safeguards ru
 3. The cost is quoted first with `higgsfield generate cost`.
 4. Waiting stops at once on a real failure, and the job id is always kept.
 
-The script `scripts/paid_job.py`, in this skill's installed folder (`$SKILL_DIR` below), carries all four. It needs Python 3 and the `higgsfield` command-line tool. Its `check` and `quote` commands spend nothing. Its `run` command submits the job, and refuses to start without a fresh quote for exactly the same request.
+The script `scripts/paid_job.py`, in this skill's installed folder (`$SKILL_DIR` below), carries all four. It needs Python 3 and the `higgsfield` command-line tool. Its `check` and `quote` commands spend nothing. Its `run` command submits the job, and refuses to start without a fresh quote for exactly the same request. Before it submits, `run` also checks that the job can be recorded. After it submits, it prints the job ids before it does anything else.
 
 ## The whole route
 
@@ -34,9 +34,12 @@ Everything after `--` is what you would pass to `higgsfield generate create <mod
 |---|---|
 | 0 | The step worked. |
 | 2 | Something is missing or was refused. Nothing was submitted. |
-| 3 | There is no cost quote for this job. |
+| 3 | There is no cost quote for this job. Nothing was submitted. |
 | 4 | The job really failed. Waiting has stopped. |
 | 5 | The job has not finished and may still be running. |
+| 6 | The job was submitted, but its record could not be written. The job id is printed, with the lines to add to the record by hand. |
+
+`run` ends with 2 or 3 only before it submits. Once a job is submitted it ends with 0, 4, 5 or 6, and the job id is always printed.
 
 ## 1. The media each job type needs
 
@@ -109,27 +112,35 @@ Never change a requested length, shape or size quietly to make a job pass.
 
 Tell the person the figure and ask before spending. `run` needs `--approved-credits` with the amount they agreed to, and refuses when the quote is higher. It also refuses when:
 
-- there is no quote file;
-- the quote is more than 30 minutes old;
-- the quote file was edited, or the request no longer matches it.
+- there is no quote file, or the file is not a whole quote;
+- the quote is more than 30 minutes old, or is dated in the future;
+- anything in the quote file was changed after it was made: the piece, the job type, the model, the settings, the credits, the changed settings or the time.
+
+The last check catches a quote file that was edited by hand or by mistake. It is not a lock. Anyone who can run the script can make a new quote, so the person's agreement to the credits is still what allows the spending.
 
 Some jobs have no cost estimate. `quote` then ends with 3 and says so. Tell the person that the cost is unknown. Run the job only when they agree, with `--accept-unquoted`.
 
-A quote is an estimate. The generation record keeps the quote and, when the finished job reports its own figure, that figure too.
+A quote is an estimate. The generation record keeps the quote in its own field and never writes it as the credits used. When the finished job reports its own figure, that figure is recorded as the credits used. The record's `summary` shows the two apart.
+
+A quote covers the whole submission. When one submission returns several jobs, the quote is recorded once, on the first job, and each other job's line points to it. The quote is then counted once, not once for each job.
 
 ## 4. Stop on a real failure and keep the job id
 
-`run` submits without `--wait`, so the job id comes back straight away. It writes the id to the generation record before it starts waiting. A paid job can therefore always be found again.
+Before it submits, `run` checks everything the record needs: the piece and the model are one plain line each, the record file can be read, and it can be written. If any of these fails, `run` stops with 2 and nothing is submitted. A record file that holds a line that is not JSON is one such case: fix or remove that line first.
+
+`run` then submits without `--wait`, so the job id comes back straight away. It prints the id first, then writes it to the generation record, then starts waiting. A paid job can therefore always be found again. If the record cannot be written after the job was submitted, the script does not stop: it prints the job id and the exact lines to add by hand, waits for the job as usual, and ends with 6.
 
 It then waits with `higgsfield generate wait <job_id> --json` and sorts what comes back. When the wait ends without naming a status, it reads the job once with `higgsfield generate get <job_id> --json`.
 
+When the reply names a status for the job, the status decides. The job's own JSON repeats the prompt, so the failure words in the table below are then looked for only in the error text, never in that JSON. A prompt such as "a moderately lit room" cannot turn a running job into a failed one.
+
 | What came back | What it is | What to do |
 |---|---|---|
-| Status `completed` | Done. | Deliver the result. |
+| Status `completed`, `succeeded`, `success`, `done` or `finished` | Done. It is recorded as `completed`. | Deliver the result. |
 | Status `failed`, `nsfw`, `ip_detected`, `canceled` or `rejected` | A real failure. | Stop. Tell the person. Change the request before trying again. |
 | `Session expired`, `Not authenticated` | A real failure. | Stop. Ask the person to run `higgsfield auth login`. |
 | `Missing required params`, `Invalid values`, `Unknown params`, `unknown model` | A real failure. | Stop. Fix the request and quote it again. |
-| Not enough credits, or any HTTP 4xx other than 408 and 429 | A real failure. | Stop. Tell the person. |
+| Not enough credits, a content moderation or content policy message, or any HTTP 4xx other than 408 and 429 | A real failure. | Stop. Tell the person. |
 | `Timeout after ...`, HTTP 408, 429 or 5xx, a lost connection, an unreadable reply | Not finished. The job may still be running. | Keep the id. Wait again. Never submit again. |
 
 On a real failure the script ends with 4 at once. It does not retry and does not wait for a time limit. On an unfinished job it ends with 5 and prints the command that waits again:
@@ -139,10 +150,12 @@ python3 "$SKILL_DIR/scripts/paid_job.py" rejoin --job-id <job_id> \
   --piece "<piece name>" --model <model> --ledger work/session.generations.jsonl
 ```
 
+`rejoin` reads the quote and the changed settings for that job from the record, so they are carried onto the final line. Waiting again on a job that has already finished cannot undo it: the record never replaces a finished line with an unfinished one.
+
 When the reply to the submission itself cannot be read, the job may have been accepted. Do not submit it again. Look for it first with `higgsfield generate list --json`.
 
 Submitting the same request twice pays twice. Only submit again after a real failure, and only after changing what caused it.
 
 ## What is not yet confirmed
 
-These safeguards were written on 26 December 2026 and tested against a stand-in for the command-line tool, because a real job costs credits. The exact JSON that `higgsfield generate cost`, `higgsfield model get` and `higgsfield generate wait` print was not available to check. The script therefore accepts several shapes for the credit figure, the allowed values and the job id. The first paid run should confirm each one. If `quote` cannot read a credit figure that the cost command did print, treat the job as unquoted, report it, and correct the script.
+These safeguards were written on 26 December 2026 and tested against a stand-in for the command-line tool, because a real job costs credits. The exact JSON that `higgsfield generate cost`, `higgsfield model get` and `higgsfield generate wait` print was not available to check. The script therefore accepts several shapes for the credit figure, the allowed values and the job id. The word the tool uses for a finished job was not confirmed either, so every likely word is accepted and written as `completed`. The names under which a finished job reports its own credits are also a guess; when none of them is present, the record holds the quote only and says so. The first paid run should confirm each one. If `quote` cannot read a credit figure that the cost command did print, treat the job as unquoted, report it, and correct the script.

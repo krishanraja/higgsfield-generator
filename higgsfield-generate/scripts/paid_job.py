@@ -8,6 +8,9 @@
 
 `check` and `quote` spend nothing. `run` submits the job, so it refuses to start
 without a fresh quote for exactly the same request and the credits the person agreed to.
+Before it submits, `run` checks that the job can be recorded: the piece, the model and
+the record file. After it submits, it prints the job ids before anything else, and it
+never ends with the code that means "nothing was submitted".
 Every Higgsfield call goes through the `higgsfield` command-line tool.
 
 Commands:
@@ -36,7 +39,8 @@ import record_generation as record  # noqa: E402
 
 CLI = os.environ.get("HIGGSFIELD_BIN", "higgsfield")
 QUOTE_MINUTES = 30
-EXIT_USAGE, EXIT_UNQUOTED, EXIT_FAILED, EXIT_UNFINISHED = 2, 3, 4, 5
+CLOCK_SLACK_MINUTES = 2
+EXIT_USAGE, EXIT_UNQUOTED, EXIT_FAILED, EXIT_UNFINISHED, EXIT_UNRECORDED = 2, 3, 4, 5, 6
 
 MEDIA_FLAGS = {
     "image": "image", "image_references": "image", "start_image": "start_image",
@@ -299,14 +303,16 @@ def describe_change(change: dict[str, Any]) -> str:
 
 # ---------------------------------------------------------------- the command-line tool
 
+# Words the tool prints for a real failure. Each one is a whole phrase, so an ordinary
+# word in a prompt ("a moderately lit room", "insufficient light") does not match.
 REAL_FAILURE = re.compile(
     r"session expired|not authenticated|missing required params|invalid values|unknown params|"
-    r"unknown model|unknown media role|does not accept media|accepts only|insufficient|"
-    r"not enough credits|out of credits|payment required|ended with status|nsfw|ip_detected|"
-    r"content policy|moderat|HTTP 4(?!08|29)\d\d", re.IGNORECASE)
+    r"unknown model|unknown media role|does not accept media|accepts only|"
+    r"insufficient (?:credits?|balance|funds)|not enough credits|out of credits|"
+    r"payment required|ended with status|\bnsfw\b|\bip_detected\b|content policy|"
+    r"\bmoderat(?:ed|ion)\b|HTTP 4(?!08|29)\d\d", re.IGNORECASE)
 FAILED_STATUSES = {"failed", "error", "nsfw", "ip_detected", "canceled", "cancelled",
                    "rejected", "moderated", "blocked", "refunded"}
-DONE_STATUSES = {"completed", "succeeded", "success", "done"}
 
 
 def call(arguments: list[str], timeout: float | None = None) -> tuple[int, str, str]:
@@ -343,20 +349,31 @@ def job_ids(payload: Any) -> list[str]:
 
 
 def classify(code: int, stdout: str, stderr: str) -> tuple[str, str]:
-    """Sort an outcome into completed, failed (stop now) or unfinished (the job may still run)."""
+    """Sort an outcome into completed, failed (stop now) or unfinished (the job may still run).
+
+    When the reply names a status for the job, the status decides. The job's own JSON
+    repeats the prompt and the settings, so the failure words are then looked for only in
+    the error text, never in that JSON: a prompt that holds such a word must not turn a
+    running job into a failed one, because a person told to try again would pay twice.
+    """
     payload = parse_json(stdout)
-    statuses = [str(job.get("status", "")).lower() for job in record.job_records(payload)]
-    if statuses and any(status in FAILED_STATUSES for status in statuses):
+    statuses = [record.normal_status(job.get("status")) for job in record.job_records(payload)
+                if isinstance(job.get("status"), str) and job["status"].strip()]
+    if any(status in FAILED_STATUSES for status in statuses):
         return "failed", next(s for s in statuses if s in FAILED_STATUSES)
-    if code == 0 and statuses and all(status in DONE_STATUSES for status in statuses):
+    if code == 0 and statuses and all(s == record.COUNTED_STATUS for s in statuses):
         return "completed", "completed"
-    text = f"{stdout}\n{stderr}".strip()
     if code == 127:
         return "failed", "The higgsfield command-line tool is not installed."
+    text = (stderr if statuses else f"{stdout}\n{stderr}").strip()
     match = REAL_FAILURE.search(text)
     if match:
         line = next((l.strip() for l in text.splitlines() if match.group(0) in l), text[:300])
         return "failed", line[:300]
+    if statuses:
+        waiting = next((s for s in statuses if s != record.COUNTED_STATUS), statuses[0])
+        said = stderr.strip().splitlines()[-1].strip()[:200] if stderr.strip() else ""
+        return "unfinished", f"its status is {waiting}" + (f"; {said}" if said else "")
     return "unfinished", (text.splitlines()[-1].strip()[:300] if text else "no reply")
 
 
@@ -376,9 +393,56 @@ def quote_credits(payload: Any) -> float | None:
     return None
 
 
-def request_hash(model: str, workflow: bool, tokens: list[str]) -> str:
-    body = json.dumps({"model": model, "workflow": workflow, "flags": tokens}, sort_keys=True)
+QUOTE_FIELDS = ("piece", "job_type", "model", "workflow", "flags", "credits", "changes",
+                "schema_read", "quoted_at")
+
+
+def quote_hash(quote: dict[str, Any]) -> str:
+    """Hash every field of a quote, so a change to any of them is noticed.
+
+    This catches a quote file that was edited by hand or by mistake. It is not a lock:
+    anyone who can run this script can also make a new quote.
+    """
+    body = json.dumps({field: quote.get(field) for field in QUOTE_FIELDS}, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _is_credits(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value == value and 0 <= value < float("inf"))
+
+
+def check_names(piece: Any, model: Any) -> None:
+    """Refuse a piece or model that the generation record would refuse later."""
+    try:
+        record.generation_row(piece=piece, job_id="not-submitted", model=model)
+    except record.RecordError as error:
+        raise JobError(f"{error} Nothing was submitted.") from None
+
+
+def check_ledger(ledger: Path) -> None:
+    """Make sure the record can be read and written before any credits are spent."""
+    unwritable = JobError(f"The record {ledger} cannot be written. Choose a file in a folder "
+                          "you can write to. Nothing was submitted.")
+    if ledger.exists() and not ledger.is_file():
+        raise unwritable
+    try:
+        record.read_ledger(ledger)
+    except record.RecordError as error:
+        raise JobError(f"{str(error).replace(' nothing was written.', '').rstrip()} "
+                       "The job cannot be recorded there, so nothing was submitted.") from None
+    except (OSError, UnicodeDecodeError) as error:
+        raise JobError(f"The record {ledger} cannot be read ({error}). "
+                       "Nothing was submitted.") from None
+    if ledger.exists():
+        usable = ledger.is_file() and os.access(ledger, os.W_OK)
+    else:
+        folder = ledger.parent
+        while not folder.exists() and folder != folder.parent:
+            folder = folder.parent
+        usable = folder.is_dir() and os.access(folder, os.W_OK | os.X_OK)
+    if not usable:
+        raise unwritable
 
 
 def _target(model: str, workflow: bool) -> list[str]:
@@ -411,6 +475,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_quote(args: argparse.Namespace) -> int:
     flags = parse_flags(args.flags)
+    check_names(args.piece, args.model)
     problems = check_media(args.job_type, flags)
     if problems:
         for problem in problems:
@@ -418,7 +483,11 @@ def cmd_quote(args: argparse.Namespace) -> int:
         print("Nothing was quoted and nothing was spent.")
         return EXIT_USAGE
     if args.schema_json:
-        schema = parse_json(Path(args.schema_json).read_text(encoding="utf-8"))
+        try:
+            schema = parse_json(Path(args.schema_json).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            raise JobError(f"The file {args.schema_json} cannot be read. "
+                           "Nothing was quoted and nothing was spent.") from None
     elif args.workflow:
         schema = parse_json(call(["workflow", "get", args.model, "--json"])[1])
     else:
@@ -432,12 +501,12 @@ def cmd_quote(args: argparse.Namespace) -> int:
     seen = {change["key"] for change in changes}
     changes += [c for c in reported_changes(payload, flags) if c["key"] not in seen]
     quote = {
-        "piece": args.piece, "job_type": args.job_type, "model": args.model,
+        "piece": args.piece.strip(), "job_type": args.job_type, "model": args.model.strip(),
         "workflow": args.workflow, "flags": args.flags,
-        "request_sha256": request_hash(args.model, args.workflow, args.flags),
         "credits": credits, "changes": changes, "schema_read": schema is not None,
         "quoted_at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    quote["quote_sha256"] = quote_hash(quote)
     Path(args.out).write_text(json.dumps(quote, indent=2) + "\n", encoding="utf-8")
     print(f"Piece: {args.piece}. Model: {args.model}. Job type: {args.job_type}.")
     if schema is None:
@@ -459,60 +528,117 @@ def cmd_quote(args: argparse.Namespace) -> int:
 
 
 def _load_quote(path: str) -> dict[str, Any]:
-    quote = parse_json(Path(path).read_text(encoding="utf-8")) if Path(path).exists() else None
-    if not isinstance(quote, dict) or "request_sha256" not in quote:
+    again = "Quote the job again; nothing was submitted."
+    try:
+        quote = parse_json(Path(path).read_text(encoding="utf-8")) if Path(path).is_file() else None
+    except (OSError, UnicodeDecodeError):
+        quote = None
+    if not isinstance(quote, dict) or "quote_sha256" not in quote:
         raise JobError(f"There is no quote at {path}. Run the quote command first; "
                        "nothing was submitted.")
-    if quote["request_sha256"] != request_hash(quote["model"], quote["workflow"], quote["flags"]):
-        raise JobError("The quote was changed after it was made. Quote the job again; "
-                       "nothing was submitted.")
-    made = dt.datetime.strptime(quote["quoted_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
-        tzinfo=dt.timezone.utc)
+    if quote["quote_sha256"] != quote_hash(quote):
+        raise JobError(f"The quote was changed after it was made. {again}")
+    whole = (
+        isinstance(quote.get("piece"), str) and isinstance(quote.get("model"), str)
+        and quote.get("job_type") in JOB_TYPES and isinstance(quote.get("workflow"), bool)
+        and isinstance(quote.get("flags"), list)
+        and all(isinstance(flag, str) for flag in quote["flags"])
+        and (quote.get("credits") is None or _is_credits(quote["credits"]))
+        and isinstance(quote.get("changes"), list)
+        and all(isinstance(c, dict) and isinstance(c.get("key"), str) and "from" in c
+                for c in quote["changes"])
+        and isinstance(quote.get("quoted_at"), str))
+    try:
+        made = dt.datetime.strptime(quote["quoted_at"] if whole else "", "%Y-%m-%dT%H:%M:%SZ"
+                                    ).replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        raise JobError(f"The quote at {path} is not complete. {again}") from None
+    if made - _now() > dt.timedelta(minutes=CLOCK_SLACK_MINUTES):
+        raise JobError(f"The quote is dated in the future. {again}")
     if _now() - made > dt.timedelta(minutes=QUOTE_MINUTES):
-        raise JobError(f"The quote is more than {QUOTE_MINUTES} minutes old. Quote the job again; "
-                       "nothing was submitted.")
+        raise JobError(f"The quote is more than {QUOTE_MINUTES} minutes old. {again}")
     return quote
 
 
+def _keep(ledger: Path, rows: list[dict[str, Any]]) -> bool:
+    """Write lines to the record. A failure is reported with the lines, never raised.
+
+    This runs after a job was submitted, so a record that cannot be written must not hide
+    the job: the lines are printed for the person to keep.
+    """
+    try:
+        record.append_rows(ledger, rows)
+        return True
+    except (record.RecordError, OSError, UnicodeDecodeError) as error:
+        print(f"WARNING: The record {ledger} could not be written ({error}). The job is not "
+              "lost. Keep the line(s) below and add them to the record by hand.",
+              file=sys.stderr)
+        for row in rows:
+            print(json.dumps(row, ensure_ascii=False, sort_keys=True), file=sys.stderr)
+        sys.stderr.flush()
+        return False
+
+
+def _plain_row(job_id: str, *, piece: str, model: str, status: str, quoted: float | None,
+               changes: list[dict[str, Any]], extra: dict[str, Any],
+               note: str | None = None) -> dict[str, Any]:
+    """Build the line for a job from what this script knows, without the job's own JSON."""
+    row = record.generation_row(
+        piece=piece, job_id=job_id, model=model, status=status, quoted_credits=quoted,
+        adjustments=changes or None, source="paid-job", note=note[:2000] if note else None)
+    row.update(extra)
+    return row
+
+
 def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit: float,
-                     quoted: float | None, changes: list[dict[str, Any]]) -> tuple[str, str]:
+                     quoted: float | None, changes: list[dict[str, Any]],
+                     extra: dict[str, Any] | None = None) -> tuple[str, str, bool]:
+    """Wait for one job and write what happened. Return the outcome, a detail and whether
+    the record was written."""
+    extra = extra or {}
     code, out, err = call(["generate", "wait", job_id, "--json"], timeout=limit)
     outcome, detail = classify(code, out, err)
     if outcome == "unfinished" and code == 0:
-        # The wait ended cleanly but named no status, so read the job itself once.
+        # The wait ended cleanly but named no final status, so read the job itself once.
         code, out, err = call(["generate", "get", job_id, "--json"], timeout=120)
         outcome, detail = classify(code, out, err)
     jobs = [job for job in record.job_records(parse_json(out))
             if job.get("id", job.get("job_id")) == job_id] if outcome != "unfinished" else []
+    rows: list[dict[str, Any]] = []
     if jobs:
-        rows = record.rows_from_jobs(jobs, piece=piece, model=model)
+        try:
+            rows = record.rows_from_jobs(jobs, piece=piece, model=model)
+        except record.RecordError:
+            rows = []
         for row in rows:
+            # The quote stays in `quoted_credits`. It is never copied into `credits`,
+            # which holds only a figure the job itself reported.
             if quoted is not None:
                 row["quoted_credits"] = quoted
-                if row["credits"] is None and row["status"] == "completed":
-                    row["credits"], row["credits_source"] = quoted, "quote"
             if changes:
                 row["adjustments"] = changes
-    else:
+            row.update(extra)
+    if not rows:
         status = {"completed": "completed", "failed": "failed"}.get(outcome, "running")
-        rows = [record.generation_row(
-            piece=piece, job_id=job_id, model=model, status=status,
-            credits=quoted if outcome == "completed" else None, credits_source="quote",
-            quoted_credits=quoted, adjustments=changes or None, source="paid-job",
-            note=detail if outcome != "completed" else None)]
-    record.append_rows(ledger, rows)
+        rows = [_plain_row(job_id, piece=piece, model=model, status=status, quoted=quoted,
+                           changes=changes, extra=extra,
+                           note=detail if outcome != "completed" else None)]
+    recorded = _keep(ledger, rows)
+    kept = (f"The job id is kept in {ledger}." if recorded
+            else f"The job id is {job_id}; the record could not be written.")
     if outcome == "completed":
         url = next((row.get("result_url") for row in rows if row.get("result_url")), None)
         print(f"Job {job_id} is complete." + (f" Result: {url}" if url else ""))
     elif outcome == "failed":
-        print(f"Job {job_id} failed and waiting has stopped: {detail}. The job id is kept in "
-              f"{ledger}. Do not submit it again without changing the request.")
+        print(f"Job {job_id} failed and waiting has stopped: {detail}. {kept} "
+              "Do not submit it again without changing the request.")
     else:
         print(f"Job {job_id} has not finished ({detail}). It may still be running, so do not "
-              f"submit it again. The job id is kept in {ledger}. To wait for it again, run: "
+              f"submit it again. {kept} To wait for it again, run: "
               f"paid_job.py rejoin --job-id {job_id} --piece \"{piece}\" --model {model} "
               f"--ledger {ledger}")
-    return outcome, detail
+    sys.stdout.flush()
+    return outcome, detail, recorded
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -532,10 +658,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     problems = check_media(quote["job_type"], parse_flags(quote["flags"]))
     if problems:
         raise JobError(" ".join(problems) + " Nothing was submitted.")
+    # Everything the record needs is checked here, before any credits are spent.
     ledger = Path(args.ledger)
+    piece, model = quote["piece"], quote["model"]
+    check_names(piece, model)
+    check_ledger(ledger)
     code, out, err = call(["generate", *(["workflow"] if quote["workflow"] else ["create"]),
-                           quote["model"], *quote["flags"], "--json"])
-    ids = job_ids(parse_json(out)) if code == 0 else []
+                           model, *quote["flags"], "--json"])
+    ids = [i for i in (job_ids(parse_json(out)) if code == 0 else [])
+           if isinstance(i, str) and i.strip()]
     if not ids:
         outcome, detail = classify(code, out, err)
         if outcome == "failed":
@@ -544,27 +675,76 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"The reply to the submission could not be read ({detail}). The job may have been "
             "accepted. Do not submit it again: look for it first with "
             "`higgsfield generate list --json`.", EXIT_UNFINISHED)
-    for job_id in ids:
-        record.append_rows(ledger, [record.generation_row(
-            piece=quote["piece"], job_id=job_id, model=quote["model"], status="submitted",
-            quoted_credits=credits, adjustments=changes or None, source="paid-job")])
-    print(f"Submitted {len(ids)} job(s): {', '.join(ids)}. Each id is kept in {ledger}.")
+    # From here on a job is running and paid for. The ids are printed first, and nothing
+    # below may end with EXIT_USAGE, which means "nothing was submitted".
+    print(f"Submitted {len(ids)} job(s): {', '.join(ids)}.", flush=True)
+    try:
+        return _follow(ids, quote=quote, ledger=ledger, limit=args.wait_minutes * 60)
+    except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - the ids must survive
+        print(f"ERROR: This command stopped early ({type(error).__name__}: {error}). "
+              f"The job(s) {', '.join(ids)} were submitted and may still be running. Do not "
+              "submit again. Wait for each one with the rejoin command.", file=sys.stderr)
+        return EXIT_UNFINISHED
+
+
+def _quote_parts(ids: list[str], credits: float | None) -> list[tuple[float | None, dict[str, Any]]]:
+    """Say what each job's line holds about the quote.
+
+    A quote covers the whole submission. When one submission returns several jobs, the
+    quote is recorded once, on the first job, and every other job points to it. Writing
+    the whole quote on each job would count it once for each job.
+    """
+    if credits is None or len(ids) == 1:
+        return [(credits, {}) for _ in ids]
+    return [(credits, {"quote_covers_jobs": len(ids)}) if index == 0
+            else (None, {"quote_shared_with": ids[0]}) for index in range(len(ids))]
+
+
+def _follow(ids: list[str], *, quote: dict[str, Any], ledger: Path, limit: float) -> int:
+    """Record each submitted job, wait for it and record how it ended."""
+    piece, model, credits, changes = (quote["piece"], quote["model"], quote["credits"],
+                                      quote["changes"])
+    parts = _quote_parts(ids, credits)
+    recorded = _keep(ledger, [
+        _plain_row(job_id, piece=piece, model=model, status="submitted", quoted=quoted,
+                   changes=changes, extra=extra)
+        for job_id, (quoted, extra) in zip(ids, parts)])
+    if recorded:
+        print(f"Each id is kept in {ledger}.")
+    if credits is not None and len(ids) > 1:
+        print(f"The quote of {credits:g} credit(s) covers all {len(ids)} jobs together. "
+              f"It is recorded once, on job {ids[0]}.")
+    sys.stdout.flush()
     worst = 0
-    for job_id in ids:
-        outcome, _ = _wait_and_record(
-            job_id, piece=quote["piece"], model=quote["model"], ledger=ledger,
-            limit=args.wait_minutes * 60, quoted=credits, changes=changes)
+    for job_id, (quoted, extra) in zip(ids, parts):
+        outcome, _, kept = _wait_and_record(
+            job_id, piece=piece, model=model, ledger=ledger, limit=limit, quoted=quoted,
+            changes=changes, extra=extra)
+        recorded = recorded and kept
         worst = max(worst, {"completed": 0, "failed": EXIT_FAILED}.get(outcome, EXIT_UNFINISHED))
         if outcome == "failed":
             break
-    return worst
+    return worst if recorded else EXIT_UNRECORDED
 
 
 def cmd_rejoin(args: argparse.Namespace) -> int:
-    outcome, _ = _wait_and_record(
-        args.job_id, piece=args.piece, model=args.model, ledger=Path(args.ledger),
-        limit=args.wait_minutes * 60, quoted=args.quoted_credits, changes=[])
-    return {"completed": 0, "failed": EXIT_FAILED}.get(outcome, EXIT_UNFINISHED)
+    ledger = Path(args.ledger)
+    check_names(args.piece, args.model)
+    try:
+        known = record.current_jobs(record.read_ledger(ledger)).get(args.job_id, {})
+    except record.RecordError as error:
+        raise JobError(f"{error} Fix the record first, then wait for the job again; "
+                       "the job itself is not affected.") from None
+    # What the record already holds about this job's quote is carried forward.
+    quoted = args.quoted_credits if args.quoted_credits is not None else known.get("quoted_credits")
+    changes = known.get("adjustments") if isinstance(known.get("adjustments"), list) else []
+    extra = {key: known[key] for key in ("quote_covers_jobs", "quote_shared_with") if key in known}
+    outcome, _, recorded = _wait_and_record(
+        args.job_id, piece=args.piece, model=args.model, ledger=ledger,
+        limit=args.wait_minutes * 60, quoted=quoted if _is_credits(quoted) else None,
+        changes=changes, extra=extra)
+    code = {"completed": 0, "failed": EXIT_FAILED}.get(outcome, EXIT_UNFINISHED)
+    return code if recorded else EXIT_UNRECORDED
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -604,7 +784,8 @@ def _parser() -> argparse.ArgumentParser:
     rejoin.add_argument("--piece", required=True)
     rejoin.add_argument("--model", required=True)
     rejoin.add_argument("--ledger", required=True)
-    rejoin.add_argument("--quoted-credits", type=float)
+    rejoin.add_argument("--quoted-credits", type=float,
+                        help="The cost quote, when the record does not already hold it.")
     rejoin.add_argument("--wait-minutes", type=float, default=30)
     return parser
 
