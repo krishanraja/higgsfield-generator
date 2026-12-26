@@ -478,6 +478,10 @@ def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit
                      quoted: float | None, changes: list[dict[str, Any]]) -> tuple[str, str]:
     code, out, err = call(["generate", "wait", job_id, "--json"], timeout=limit)
     outcome, detail = classify(code, out, err)
+    if outcome == "unfinished" and code == 0:
+        # The wait ended cleanly but named no status, so read the job itself once.
+        code, out, err = call(["generate", "get", job_id, "--json"], timeout=120)
+        outcome, detail = classify(code, out, err)
     jobs = [job for job in record.job_records(parse_json(out))
             if job.get("id", job.get("job_id")) == job_id] if outcome != "unfinished" else []
     if jobs:

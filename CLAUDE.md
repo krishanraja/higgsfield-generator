@@ -40,18 +40,21 @@ higgsfield-generator/                  # upstream: skills/
 ├── .cursor-plugin/plugin.json         # Cursor
 ├── .github/
 │   ├── workflows/validate-skills.yml  # CI: frontmatter, version sync, refs, orphans
-│   ├── workflows/video-assembly.yml   # CI: video helper tests that need FFmpeg (this copy only)
+│   ├── workflows/video-assembly.yml   # CI: FFmpeg video tests, the generation record, paid-job safeguards (this copy only)
 │   ├── ISSUE_TEMPLATE/
 │   ├── pull_request_template.md
 │   └── CODEOWNERS
 ├── higgsfield-generate/
 │   ├── SKILL.md
+│   ├── scripts/                       # this copy only: paid_job.py, record_generation.py, check_model_notes.py, tests/
 │   └── references/
 │       ├── model-catalog.md
 │       ├── prompt-engineering.md
 │       ├── media-inputs.md
 │       ├── workflows.md
 │       ├── marketing-{ad-references,avatars,brand-kits,dtc-ads,modes,products,setup-items}.md
+│       ├── paid-job-safeguards.md     # this copy only
+│       ├── generation-record.md       # this copy only; the faceless-video skill carries the same file
 │       └── troubleshooting.md
 ├── higgsfield-soul-id/
 │   ├── SKILL.md
@@ -106,6 +109,7 @@ For models:
 - Update `higgsfield-generate/references/model-catalog.md` with the model's purpose and provider.
 - Update `higgsfield-generate/references/media-inputs.md` only for unusual media roles, transforms, single-media limits, video analysis, 3D, or audio.
 - Update `higgsfield-generate/SKILL.md` only when model routing/defaults change.
+- A model read from anywhere but the CLI goes in the catalog's "Seen in the live list, not yet confirmed" table with its dated label, and is never a default. Confirm with `higgsfield model list --json > models.json`, then `python3 higgsfield-generate/scripts/check_model_notes.py --models models.json`.
 
 For workflows:
 - FNF may call these "chains"; public docs and user-facing instructions call them "workflows".
@@ -114,6 +118,13 @@ For workflows:
 - Use public command shapes: `higgsfield generate workflow <workflow_name> ... --wait`, `higgsfield generate cost workflow <workflow_name> ...`, and `higgsfield generate get/wait <job_id>`.
 - Do not add workflow-only entries to `model-catalog.md`.
 - Discover public workflows with `higgsfield workflow list`; all listed workflows support `generate workflow`. Do not mention `game_character_creator` unless the CLI exposes it publicly and the user explicitly asks for it.
+
+## Paid jobs and the generation record (this copy only)
+
+- Every paid job follows the four safeguards in `higgsfield-generate/references/paid-job-safeguards.md`: media per job type, changed settings shown first, cost quoted first, waiting stopped on a real failure with the job id kept. `higgsfield-generate/scripts/paid_job.py` carries them.
+- Every generation is recorded with `record_generation.py` (piece, job id, model, credits, time) in `<out>.generations.jsonl` beside the assembly receipt; see `generation-record.md` in either skill. A published piece counts toward the North Star only when its public link is recorded there too.
+- `record_generation.py` and `generation-record.md` live in both `higgsfield-generate` and `higgsfield-faceless-video`, because skills install alone. Change one, copy it to the other; `test_generation_record.py` fails when they differ.
+- The tests use made-up jobs and a stand-in for the CLI. Never test these scripts against the real CLI: that spends credits.
 
 ## The 300-line rule
 

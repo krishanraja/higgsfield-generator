@@ -121,7 +121,7 @@ A quote is an estimate. The generation record keeps the quote and, when the fini
 
 `run` submits without `--wait`, so the job id comes back straight away. It writes the id to the generation record before it starts waiting. A paid job can therefore always be found again.
 
-It then waits with `higgsfield generate wait <job_id> --json` and sorts what comes back:
+It then waits with `higgsfield generate wait <job_id> --json` and sorts what comes back. When the wait ends without naming a status, it reads the job once with `higgsfield generate get <job_id> --json`.
 
 | What came back | What it is | What to do |
 |---|---|---|

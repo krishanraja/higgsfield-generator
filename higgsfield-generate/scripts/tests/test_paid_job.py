@@ -275,6 +275,18 @@ class PaidJobTest(unittest.TestCase):
                          ("completed", 40, "job"))
         self.assertEqual(len(self.submitted()), 1)
 
+    def test_a_wait_that_names_no_status_reads_the_job_once(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"]),
+                   "generate wait": {"stdout": "https://example.test/job-1.mp4\n"},
+                   "generate get": out({"id": "job-1", "status": "completed", "credits": 41})})
+        done = self.run_cli("run", "--quote", str(self.quote), "--ledger", str(self.ledger),
+                            "--approved-credits", "50")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ["generate", "get"]]), 1)
+        self.assertEqual((self.rows()[-1]["status"], self.rows()[-1]["credits"]),
+                         ("completed", 41))
+
     def test_a_rejected_submission_is_a_real_failure(self):
         done = self.run_quoted({}, create={"code": 1, "stderr": "Higgsfield API error (HTTP 402)"})
         self.assertEqual(done.returncode, 4)
