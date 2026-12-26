@@ -80,6 +80,7 @@ jobs:
       - run: python3 higgsfield-motion-layer/scripts/tests/test_compose.py
       - run: python3 higgsfield-motion-layer/scripts/tests/test_hyperframes_guard.py
       - run: python3 higgsfield-motion-layer/scripts/tests/test_overlay.py
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_record.py
       - run: python3 higgsfield-motion-layer/scripts/tests/test_skill_shape.py
       - name: The real-render test says it was skipped, because HyperFrames is not installed in this job
         run: python3 higgsfield-motion-layer/scripts/tests/test_real_render.py

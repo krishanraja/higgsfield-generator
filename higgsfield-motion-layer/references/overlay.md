@@ -64,10 +64,16 @@ A layer's colours are restated the way the video stores colour before it is laid
 ## Where this sits when making a faceless video
 
 1. Assemble the blocks with the faceless-video skill. It writes `final.mp4`, `final.mp4.assembly.json` and, when job files were given, `final.mp4.generations.jsonl`.
-2. Add the layers here, with `"captions": true` in the plan when captions will follow. This writes `final_layered.mp4`, its receipt, and a copy of the generation record as `final_layered.mp4.generations.jsonl`.
+2. Add the layers here, with `"captions": true` in the plan when captions will follow. This writes `final_layered.mp4`, its receipt, and the generation record as `final_layered.mp4.generations.jsonl`.
 3. Burn captions onto `final_layered.mp4` with the faceless-video skill's caption step. Captions go on last so they sit above every layer.
 
-Transitions are placed on the joins between blocks, and the join numbers come from the assembly receipt: `"cut": 1` is the join between the first and second blocks.
+Transitions are placed on the joins between blocks, and the join numbers come from the assembly receipt: `"cut": 1` is the join between the first and second blocks. `layer-plan.md` lists which of the faceless-video skill's assembly scripts write a receipt that says where the blocks start; for the others, give seconds.
+
+### The generation record
+
+The base video's record lines are added to `final_layered.mp4.generations.jsonl`. Nothing already in that file is changed or removed, so a public link recorded on the layered video is still there after the overlay is run again with `--force`. A line the file already holds is not written twice, and an older line for a job the file already shows as ended is left out. The step says how many lines it added. If a line of either file is not valid JSON, the record is left as it was, the step says so, and the video is still made; fix that line and add the record with the generate skill's `record_generation.py merge`.
+
+After the overlay the same jobs are in two files: the base video's record and the layered video's. Count credits from one of them. The generate skill's `summary` command counts each job once when it is given both files together, and twice when it is run on each file and the totals are added by hand.
 
 A layer does not know what the narration says. To make a figure appear as it is spoken, take the time from the caption timings or the assembly receipt's speech times and give it as `"at"`, with the layer starting about half a second before the word, because a layer takes that long to arrive.
 

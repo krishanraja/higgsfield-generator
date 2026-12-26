@@ -3,8 +3,8 @@
 
     motion_layer.py doctor
     motion_layer.py install --to DIR
-    motion_layer.py check   --plan PLAN [--video VIDEO] [--assembly RECEIPT]
-    motion_layer.py build   --plan PLAN --work DIR [--video VIDEO] [--assembly RECEIPT]
+    motion_layer.py check   --plan PLAN [--video VIDEO] [--assembly RECEIPT | --no-assembly]
+    motion_layer.py build   --plan PLAN --work DIR [--video VIDEO] [--assembly RECEIPT | --no-assembly]
     motion_layer.py render  --work DIR [--hyperframes DIR] [--browser FILE] [--format mov|webm] [--network auto|off|on]
     motion_layer.py stills  --work DIR --video VIDEO
     motion_layer.py overlay --work DIR --video VIDEO --out FILE [--force]
@@ -27,6 +27,7 @@ import ml_compose      # noqa: E402
 import ml_hyperframes  # noqa: E402
 import ml_overlay      # noqa: E402
 import ml_plan         # noqa: E402
+import ml_record       # noqa: E402
 
 PROBLEMS = (ml_plan.PlanError, ml_hyperframes.RenderError, ml_overlay.OverlayError)
 
@@ -36,12 +37,19 @@ def say(text):
 
 
 def _assembly_for(args):
-    """The assembly receipt: the one named, else <video>.assembly.json when the faceless-video skill left it."""
+    """The assembly receipt: the one named, else <video>.assembly.json when the faceless-video skill left it.
+
+    A receipt the user named must be readable. One that was only found beside the video is never a reason to stop:
+    when it holds no block layout the plan can still place every layer in seconds, and a layer that asks for a
+    block is told why the receipt cannot give it one.
+    """
+    if getattr(args, "no_assembly", False):
+        return None
     if getattr(args, "assembly", None):
         return ml_plan.load_assembly(args.assembly)
     video = getattr(args, "video", None)
     if video and Path(str(video) + ".assembly.json").is_file():
-        return ml_plan.load_assembly(str(video) + ".assembly.json")
+        return ml_plan.load_assembly(str(video) + ".assembly.json", found_beside_video=True)
     return None
 
 
@@ -104,16 +112,6 @@ def _layer_file(work, entry, fmt="mov"):
     return Path(work) / "rendered" / f"{entry['id']}{ml_hyperframes.FORMATS[fmt]}"
 
 
-def _rendered_files(work, manifest):
-    files = {}
-    for entry in manifest["layers"]:
-        found = [p for p in (_layer_file(work, entry, f) for f in ml_hyperframes.FORMATS) if p.is_file()]
-        if not found:
-            raise ml_overlay.OverlayError(f"Layer \"{entry['id']}\" has not been rendered. Run the render step first.")
-        files[entry["id"]] = found[0]
-    return files
-
-
 def _stamp(entry, manifest):
     """What a rendered layer was made from. A layer is rendered again only when one of these changes."""
     return {"page_sha256": entry["page_sha256"], "fps": manifest["fps"], "hyperframes": ml_hyperframes.PIN_VERSION}
@@ -126,13 +124,35 @@ def _read_stamp(path):
         return {}
 
 
+def _is_current(path, entry, manifest):
+    """True when the rendered file at path was made from the page the build step last wrote for this layer."""
+    made, want = _read_stamp(str(path) + ".json"), _stamp(entry, manifest)
+    return {key: made.get(key) for key in want} == want
+
+
+def _rendered_files(work, manifest):
+    """The rendered file of each layer. Refuses a file that was rendered from an earlier version of its page."""
+    files = {}
+    for entry in manifest["layers"]:
+        found = [p for p in (_layer_file(work, entry, f) for f in ml_hyperframes.FORMATS) if p.is_file()]
+        if not found:
+            raise ml_overlay.OverlayError(f"Layer \"{entry['id']}\" has not been rendered. Run the render step first.")
+        current = [p for p in found if _is_current(p, entry, manifest)]
+        if not current:
+            raise ml_overlay.OverlayError(
+                f"Layer \"{entry['id']}\" was rendered before its page last changed, so the rendered file does not "
+                f"show what the plan now says. Run the render step again; it renders only the layers that changed.")
+        files[entry["id"]] = current[0]
+    return files
+
+
 def cmd_render(args):
     work, manifest = Path(args.work), _manifest(args.work)
     for entry in manifest["layers"]:
         out = _layer_file(work, entry, args.format)
         stamp = out.with_name(out.name + ".json")
         made = _read_stamp(stamp)
-        fresh = out.is_file() and {k: made.get(k) for k in _stamp(entry, manifest)} == _stamp(entry, manifest)
+        fresh = out.is_file() and _is_current(out, entry, manifest)
         # A layer rendered with the network on is not good enough for a run that insists the network is off.
         if fresh and not args.again and not (args.network == "off" and not made.get("network_off")):
             say(f"  {entry['id']}: already rendered from the same page, kept")
@@ -171,13 +191,22 @@ def cmd_overlay(args):
         made = _read_stamp(str(work / "rendered" / layer["file"]) + ".json")
         layer["rendered_with_network_off"] = bool(made.get("network_off"))
     # The record of which generations made this piece follows it to the new file, so the piece can still be counted.
+    # Lines are only ever added: whatever the new file's record already holds, a public link included, stays.
     record, carried = Path(str(args.video) + ".generations.jsonl"), Path(str(args.out) + ".generations.jsonl")
-    receipt["generation_record"] = ""
+    receipt["generation_record"] = carried.name if carried.is_file() else ""
     if record.is_file():
-        if not carried.exists() or args.force:
-            shutil.copyfile(record, carried)
-        receipt["generation_record"] = carried.name
-        say(f"GENERATION-RECORD: {carried}")
+        try:
+            counts = ml_record.carry(record, carried)
+        except (ml_record.RecordError, OSError) as exc:
+            receipt["generation_record_problem"] = str(exc)
+            say(f"WARN: the generation record was not carried to {carried}. The video itself is finished. {exc}")
+        else:
+            receipt["generation_record"] = carried.name
+            receipt["generation_record_lines"] = counts
+            say(f"GENERATION-RECORD: {carried} ({counts['added']} lines added, {counts['already_there']} already "
+                f"there, {counts['older_left_out']} older lines left out)")
+            say(f"The same jobs are now in {record.name} and {carried.name}. Count credits from one of them, or give "
+                f"both to one summary command, which counts each job once.")
     side = Path(str(args.out) + ".layers.json")
     side.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     if receipt["contains_example_data"]:
@@ -248,6 +277,8 @@ def main(argv=None):
         if plan:
             p.add_argument("--plan", required=True, help="The layer plan, a JSON file.")
             p.add_argument("--assembly", help="The faceless video's assembly receipt. The default is <video>.assembly.json.")
+            p.add_argument("--no-assembly", action="store_true",
+                           help="Do not read an assembly receipt, even when one sits beside the video.")
         if video is not None:
             p.add_argument("--video", required=video, help="The finished video the layers go over.")
         if work is not None:

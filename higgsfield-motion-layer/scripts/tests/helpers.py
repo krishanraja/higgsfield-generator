@@ -57,9 +57,10 @@ def run(*args, text=True, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, capture_output=True, text=text, **kwargs)
 
 
-def cli(*args, env=None, check=True):
+def cli(*args, env=None, check=True, cwd=None):
     """Run motion_layer.py. Returns the finished process; the words it says are in .stderr."""
-    result = subprocess.run([sys.executable, str(CLI), *[str(a) for a in args]], capture_output=True, text=True, env=env)
+    result = subprocess.run([sys.executable, str(CLI), *[str(a) for a in args]], capture_output=True, text=True, env=env,
+                            cwd=cwd)
     if check and result.returncode:
         raise AssertionError(f"motion_layer.py {' '.join(map(str, args))} failed:\n{result.stderr}")
     return result
@@ -126,3 +127,33 @@ def clean_env(**extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MOTION_LAYER_", "HYPERFRAMES_"))}
     env.update(extra)
     return env
+
+
+# Receipts in the shape each of the faceless-video skill's assemblers writes. Every value is made up.
+RECEIPTS = {
+    "blocks": {"script": "assemble_blocks.sh", "out": "final.mp4", "blocks": 2, "clip_seconds": 3, "last_seconds": 3,
+               "total_s": 6, "width": 320, "height": 180, "fps": "24", "music": False, "per_block": []},
+    "final": {"script": "assemble_final.sh", "manifest_version": 2, "assembly_attempts": 1, "out": "final.mp4",
+              "blocks": 2, "clip_seconds": 3, "total_s": 6, "actual_s": 6.0, "width": 320, "height": 180, "fps": "24",
+              "per_block": [{"n": 1, "clip": "a.mp4", "clip_s": 3.0}, {"n": 2, "clip": "b.mp4", "clip_s": 3.0}]},
+    "slides_beats": {"script": "assemble_slides.sh", "out": "final.mp4", "beats": 3, "total_s": 6.0, "actual_s": 6.0,
+                     "requested_s": 6, "blocks": 1, "width": 320, "height": 180, "fps": "24", "per_beat": [
+                         {"n": 1, "images": "a.png", "voice": "a.mp3", "take_s": 1.2, "slide_s": 1.5, "start_s": 0, "x2": False},
+                         {"n": 2, "images": "b.png", "voice": "b.mp3", "take_s": 2.2, "slide_s": 2.5, "start_s": 1.5, "x2": False},
+                         {"n": 3, "images": "c.png", "voice": "c.mp3", "take_s": 1.7, "slide_s": 2.0, "start_s": 4.0, "x2": False}]},
+    "slides_frames": {"manifest_version": 2, "timeline_version": 2, "assembly_attempts": 1, "script": "assemble_slides.sh",
+                      "mode": "frame-by-frame", "out": "final.mp4", "frames": 2, "narration_s": 6.0, "actual_s": 6.0,
+                      "requested_s": 6, "blocks": 1, "width": 320, "height": 180, "fps": "30", "per_frame": [
+                          {"n": 1, "beat_n": 1, "start": 0, "end": 3, "image": "a.png", "dur": 3},
+                          {"n": 2, "beat_n": 2, "start": 3, "end": 6, "image": "b.png", "dur": 3}]},
+    "partial_edit": {"manifest_version": 2, "script": "assemble_partial_edit.sh", "assembly_attempts": 1,
+                     "source_s": 6.0, "requested_s": 6.0, "actual_s": 6.0, "segments": 1, "patch_count": 1,
+                     "per_segment": [{"start_s": 1.0, "end_s": 2.0}]},
+}
+
+
+def write_receipt(video, shape):
+    """Put a receipt of the given shape beside a video, where the scripts look for it."""
+    path = Path(str(video) + ".assembly.json")
+    path.write_text(json.dumps(RECEIPTS[shape]))
+    return path

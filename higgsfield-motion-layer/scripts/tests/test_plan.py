@@ -158,6 +158,51 @@ class PlanChecks(unittest.TestCase):
             with self.assertRaises(PlanError):
                 ml_plan.load_assembly(path)
 
+    def test_each_assembler_s_receipt_is_read_for_what_it_holds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            def load(shape, **kwargs):
+                path = Path(temp) / f"{shape}.mp4.assembly.json"
+                path.write_text(json.dumps(helpers.RECEIPTS[shape]))
+                return ml_plan.load_assembly(path, **kwargs)
+            self.assertEqual((load("blocks")["starts"], load("blocks")["total"]), ([0.0, 3.0], 6.0))
+            # assemble_final.sh writes no last_seconds: every block is the same length.
+            final = load("final")
+            self.assertEqual((final["blocks"], final["starts"], final["total"]), (2, [0.0, 3.0], 6.0))
+            # assemble_slides.sh with one take for each beat: a beat is a block, and its own "blocks" figure, which
+            # counts something else, is not used.
+            beats = load("slides_beats")
+            self.assertEqual((beats["blocks"], beats["starts"], beats["total"]), (3, [0.0, 1.5, 4.0], 6.0))
+            plan = check([dict(TITLE, at={"block": 3, "offset": 0.5}, duration=1),
+                          {"kind": "transition", "cut": 1, "duration": 1.0}], assembly=beats)
+            self.assertEqual([l["start_s"] for l in plan["layers"]], [4.5, 1.0])
+            # The other two give no blocks. They are read without complaint, and a plan in seconds works with them.
+            for shape, script in (("slides_frames", "assemble_slides.sh"), ("partial_edit", "assemble_partial_edit.sh")):
+                none = load(shape)
+                self.assertEqual((none["blocks"], none["total"]), (0, None), shape)
+                check([TITLE], assembly=none)
+                self.refused([dict(TITLE, at={"block": 1})], f"comes from {script}, which does not cut the video "
+                             f"into blocks. Give \"at\" in seconds instead.", assembly=none)
+                self.refused([{"kind": "transition", "cut": 1}], "does not cut the video into blocks", assembly=none)
+
+    def test_a_receipt_found_beside_the_video_never_stops_a_plan_in_seconds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "final.mp4.assembly.json"
+            for text in ("{}", "not json", "[1, 2]", json.dumps({"script": "assemble_blocks.sh", "blocks": "many",
+                                                                  "clip_seconds": 3})):
+                path.write_text(text)
+                with self.assertRaises(PlanError, msg=text):
+                    ml_plan.load_assembly(path)                 # a receipt the user named must be readable
+                found = ml_plan.load_assembly(path, found_beside_video=True)
+                self.assertEqual(found["blocks"], 0, text)
+                check([TITLE], assembly=found)
+                self.refused([dict(TITLE, at={"block": 1})], "Give \"at\" in seconds instead.", assembly=found)
+            self.assertIn("pass --no-assembly", self.message(lambda: ml_plan.load_assembly(path)))
+
+    def message(self, call):
+        with self.assertRaises(PlanError) as caught:
+            call()
+        return str(caught.exception)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

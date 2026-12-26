@@ -193,6 +193,155 @@ class Overlay(unittest.TestCase):
                          "out.mp4.generations.jsonl")
         self.assertEqual(json.loads(Path(str(self.out) + ".layers.json").read_text())["generation_record"], "")
 
+    def test_stills_work_at_a_frame_rate_that_is_not_a_whole_number(self):
+        for rate in ("30000/1001", "24000/1001"):
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            base = helpers.make_base(folder / "base.mp4", seconds=4, fps=rate)
+            plan = folder / "plan.json"
+            plan.write_text(json.dumps({"layers": [
+                {"id": "a", "kind": "title", "at": 0.5, "duration": 1.5, "text": "Example title"},
+                {"id": "c", "kind": "transition", "at": 2.9, "duration": 0.4}]}))
+            result = helpers.cli("run", "--plan", plan, "--video", base, "--out", folder / "out.mp4", "--stills",
+                                 "--hyperframes", helpers.make_stub(folder / "hf"), "--browser", self.browser)
+            self.assertNotIn("Traceback", result.stderr, rate)
+            alone = helpers.cli("stills", "--work", folder / "out.layers-work", "--video", base)
+            self.assertNotIn("Traceback", alone.stderr, rate)
+            for name in ("a", "c"):
+                self.assertGreater(self.red_in_still(folder / "out.layers-work" / "stills" / f"{name}.png"),
+                                   120 * 60 * 0.95, f"{rate} {name}")
+
+    def red_in_still(self, png):
+        """How many pixels of the stand-in layer's red box a still holds."""
+        out = helpers.run("ffmpeg", "-v", "error", "-i", png, "-vf", "crop=120:60:20:20,format=rgb24", "-f",
+                          "rawvideo", "-", text=False).stdout
+        return sum(1 for i in range(0, len(out), 3) if out[i] > 200 and out[i + 1] < 60 and out[i + 2] < 60)
+
+    def test_a_layer_rendered_from_an_older_page_is_refused(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        stub, plan, work = helpers.make_stub(folder / "hf"), folder / "plan.json", folder / "work"
+        other = {"id": "other", "kind": "lower_third", "at": 3.0, "duration": 2.0, "name": "Example Name"}
+
+        def write(words):
+            plan.write_text(json.dumps({"layers": [
+                {"id": "t", "kind": "title", "at": 0.5, "duration": 2.0, "text": words}, other]}))
+            helpers.cli("build", "--plan", plan, "--video", self.base, "--work", work)
+
+        write("Example OLD words")
+        helpers.cli("render", "--work", work, "--hyperframes", stub, "--browser", self.browser)
+        helpers.cli("overlay", "--work", work, "--video", self.base, "--out", folder / "old.mp4")
+        write("Example NEW words")
+        # The page changed and the render step was skipped: neither a still nor a video may be made from the old file.
+        for step in (("overlay", "--out", folder / "new.mp4"), ("stills",)):
+            result = helpers.cli(step[0], "--work", work, "--video", self.base, *step[1:], check=False)
+            self.assertEqual(result.returncode, 2, step[0])
+            self.assertIn("Layer \"t\" was rendered before its page last changed", result.stderr)
+            self.assertIn("Run the render step again", result.stderr)
+        self.assertFalse((folder / "new.mp4").exists())
+        self.assertFalse(Path(str(folder / "new.mp4") + ".layers.json").exists())
+        # Rendering again makes only the layer that changed, and then the receipt and the file agree.
+        result = helpers.cli("render", "--work", work, "--hyperframes", stub, "--browser", self.browser)
+        self.assertIn("other: already rendered from the same page, kept", result.stderr)
+        self.assertEqual(len(helpers.stub_calls(stub)), 3)
+        helpers.cli("overlay", "--work", work, "--video", self.base, "--out", folder / "new.mp4")
+        receipt = json.loads(Path(str(folder / "new.mp4") + ".layers.json").read_text())
+        self.assertEqual(receipt["layers"][0]["texts"], ["Example NEW words"])
+        stamp = json.loads((work / "rendered" / "t.mov.json").read_text())
+        self.assertEqual(receipt["layers"][0]["page_sha256"], stamp["page_sha256"])
+        # A rendered file with no note of what it was made from is refused too.
+        (work / "rendered" / "t.mov.json").unlink()
+        result = helpers.cli("overlay", "--work", work, "--video", self.base, "--out", folder / "x.mp4", check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("was rendered before its page last changed", result.stderr)
+
+    def test_a_receipt_from_any_assembler_does_not_stop_a_plan_in_seconds(self):
+        seconds_only = {"layers": [{"id": "t", "kind": "title", "at": 1.0, "duration": 2.0, "text": "Example title"}]}
+        by_block = {"layers": [{"id": "t", "kind": "title", "at": {"block": 2}, "duration": 1.0, "text": "Example title"}]}
+        for shape in helpers.RECEIPTS:
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            video = helpers.make_base(folder / "final.mp4", seconds=6)
+            helpers.write_receipt(video, shape)
+            plan = folder / "plan.json"
+            plan.write_text(json.dumps(seconds_only))
+            result = helpers.cli("check", "--plan", plan, "--video", video)
+            self.assertIn("The plan is good.", result.stderr, shape)
+            plan.write_text(json.dumps(by_block))
+            result = helpers.cli("check", "--plan", plan, "--video", video, check=False)
+            if shape in ("slides_frames", "partial_edit"):
+                self.assertEqual(result.returncode, 2, shape)
+                self.assertIn("which does not cut the video into blocks", result.stderr, shape)
+            else:
+                self.assertEqual(result.returncode, 0, shape + result.stderr)
+        # A file beside the video that is not a receipt at all is passed over, and can be switched off by name.
+        Path(str(video) + ".assembly.json").write_text("{}")
+        plan.write_text(json.dumps(seconds_only))
+        self.assertIn("The plan is good.", helpers.cli("check", "--plan", plan, "--video", video).stderr)
+        plan.write_text(json.dumps(by_block))
+        result = helpers.cli("check", "--plan", plan, "--video", video, "--no-assembly", check=False)
+        self.assertIn("the assembly receipt is needed", result.stderr)
+        named = helpers.cli("check", "--plan", plan, "--video", video, "--assembly", str(video) + ".assembly.json",
+                            check=False)
+        self.assertEqual(named.returncode, 2)
+        self.assertIn("does not say how many blocks", named.stderr)
+
+    def test_the_tool_is_found_when_its_folder_is_given_relative_to_here(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        stub = helpers.make_stub(folder / "tools" / "hf")
+        (folder / "tools" / "stand-in-browser").write_text("")
+        (folder / "job").mkdir()
+        plan = folder / "job" / "plan.json"
+        plan.write_text(json.dumps({"layers": [PLAN["layers"][0]]}))
+        for network in ("auto", "on"):
+            result = helpers.cli("run", "--plan", "plan.json", "--video", self.base, "--out", f"out-{network}.mp4",
+                                 "--hyperframes", "../tools/hf", "--browser", "../tools/stand-in-browser", "--network",
+                                 network, cwd=folder / "job", env=helpers.clean_env())
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertTrue((folder / "job" / f"out-{network}.mp4").is_file(), network)
+        result = helpers.cli("run", "--plan", "plan.json", "--video", self.base, "--out", "out-env.mp4",
+                             cwd=folder / "job", env=helpers.clean_env(MOTION_LAYER_HYPERFRAMES="../tools/hf",
+                                                                       MOTION_LAYER_BROWSER="../tools/stand-in-browser"))
+        self.assertTrue((folder / "job" / "out-env.mp4").is_file())
+        for call in helpers.stub_calls(stub):
+            self.assertTrue(Path(call["env"]["HYPERFRAMES_BROWSER_PATH"]).is_absolute())
+
+    def test_an_overlay_run_again_adds_to_the_generation_record_and_never_replaces_it(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        video, out = helpers.make_base(folder / "final.mp4", seconds=4), folder / "out.mp4"
+        base_record, record = Path(str(video) + ".generations.jsonl"), Path(str(out) + ".generations.jsonl")
+        job = {"event": "generation", "piece": "example-piece", "job_id": "example-job-1", "model": "example-model",
+               "status": "completed", "recorded_at": "2026-01-01T00:00:00Z"}
+        base_record.write_text(json.dumps(job) + "\n")
+        plan = folder / "plan.json"
+        plan.write_text(json.dumps({"layers": [PLAN["layers"][0]]}))
+        stub = helpers.make_stub(folder / "hf")
+        run = ("run", "--plan", plan, "--video", video, "--out", out, "--hyperframes", stub, "--browser", self.browser)
+        helpers.cli(*run)
+        self.assertEqual(record.read_text(), json.dumps(job) + "\n")
+        # The layered video goes live and its public link is recorded beside it. A second job is recorded on the base.
+        published = json.dumps({"event": "published", "piece": "example-piece", "url": "https://example.com/the-post",
+                                "published_on": "2026-01-02", "recorded_at": "2026-01-02T00:00:00Z"})
+        with record.open("a") as handle:
+            handle.write(published + "\n")
+        second = json.dumps(dict(job, job_id="example-job-2"))
+        with base_record.open("a") as handle:
+            handle.write(second + "\n")
+        result = helpers.cli(*run, "--force")
+        self.assertEqual(record.read_text().splitlines(), [json.dumps(job), published, second])
+        self.assertIn("1 lines added, 1 already there, 0 older lines left out", result.stderr)
+        self.assertIn("counts each job once", result.stderr)
+        receipt = json.loads(Path(str(out) + ".layers.json").read_text())
+        self.assertEqual(receipt["generation_record_lines"], {"added": 1, "already_there": 1, "older_left_out": 0})
+        # A broken line in the base record stops the copy, leaves the new record as it was, and the video is still made.
+        with base_record.open("a") as handle:
+            handle.write("not json\n")
+        before = record.read_text()
+        result = helpers.cli(*run, "--force")
+        self.assertIn("WARN: the generation record was not carried", result.stderr)
+        self.assertIn("is not valid JSON", result.stderr)
+        self.assertEqual(record.read_text(), before)
+        receipt = json.loads(Path(str(out) + ".layers.json").read_text())
+        self.assertIn("is not valid JSON", receipt["generation_record_problem"])
+        self.assertEqual(receipt["generation_record"], "out.mp4.generations.jsonl")
+
     def test_a_video_without_sound_still_works(self):
         folder = Path(tempfile.mkdtemp(dir=self.root))
         silent = helpers.make_base(folder / "silent.mp4", seconds=4, audio=False)

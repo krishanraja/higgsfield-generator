@@ -55,6 +55,7 @@ COMMON_BROWSERS = ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/
 NETOFF = Path(__file__).resolve().parent / "ml_netoff.py"
 # "auto" switches the network off for the render wherever the machine allows it. "off" insists on it. "on" never does.
 NETWORK_MODES = ("auto", "off", "on")
+NOT_STARTED = 96                 # ml_netoff's exit code when the program it was given could not be started at all
 _network_probe = {}
 
 
@@ -203,7 +204,9 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
     """
     if network not in NETWORK_MODES:
         raise RenderError(f"The network setting {network!r} is not one of: {', '.join(NETWORK_MODES)}.")
-    install_dir = Path(install_dir) if install_dir else default_install_dir(environ)
+    # The tool is started in another, empty folder, so the install folder is made absolute first: a folder given
+    # relative to where the user stands would not be found from there.
+    install_dir = Path(os.path.abspath((Path(install_dir) if install_dir else default_install_dir(environ)).expanduser()))
     program = binary(install_dir)
     if _runs_on_node(program):
         found = node_version()
@@ -217,6 +220,7 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
         raise RenderError(
             f"No browser was found to draw the frames. Set {BROWSER_ENV} to the path of Chrome or Chrome Headless "
             f"Shell, or pass --browser. This skill never lets HyperFrames download a browser by itself.")
+    chosen = os.path.abspath(chosen)             # for the same reason: the tool starts in another folder
     project, out_file = Path(project).resolve(), Path(out_file).resolve()
     if not (project / "index.html").is_file():
         raise RenderError(f"The layer folder {project} has no index.html. Run the build step first.")
@@ -247,6 +251,8 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
         except subprocess.TimeoutExpired:
             _kill_tree(proc)
             raise RenderError(f"HyperFrames took longer than {timeout} seconds on {project.name} and was stopped.") from None
+        if proc.returncode == NOT_STARTED:
+            raise RenderError(f"HyperFrames could not be started from {program}: {(err or '').strip()}")
         if proc.returncode:
             tail = "\n".join((err or out or "").strip().splitlines()[-10:])
             raise RenderError(f"HyperFrames could not render {project.name} (exit code {proc.returncode}):\n{tail}"

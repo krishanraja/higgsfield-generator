@@ -60,7 +60,7 @@ Read `references/layer-plan.md` for the plan format and how timing works, and `r
 
 Lay the layers over the assembled video **before** captions are burned, and set `"captions": true` in the plan so layers keep clear of the caption band. The order is: assemble the blocks, add the layers here, then burn captions onto the layered file.
 
-When the video came from the faceless-video skill's block assembly, its receipt `<video>.assembly.json` sits beside it. This skill reads it by itself, so a layer can be placed by block (`"at": {"block": 3, "offset": 1.5}`) and a transition can sit on a join (`"cut": 2`). When `<video>.generations.jsonl` sits beside the video, it is copied beside the new file, so the piece keeps its generation record.
+The faceless-video skill leaves a receipt, `<video>.assembly.json`, beside each video it assembles, and this skill reads it by itself. When the receipt says where the blocks start, a layer can be placed by block (`"at": {"block": 3, "offset": 1.5}`) and a transition can sit on a join (`"cut": 2`). Not every assembler's receipt does; `references/layer-plan.md` says which. A plan that gives every time in seconds works with any receipt and with none. When `<video>.generations.jsonl` sits beside the video, its lines are added to the new file's record, so the piece keeps its generation record. Lines are only added there, never replaced.
 
 ## One run
 

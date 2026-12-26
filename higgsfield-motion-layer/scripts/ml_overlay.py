@@ -190,12 +190,14 @@ def still(base, layer_file, entry, fps, out_png, info=None, base_info=None):
     need_tools()
     info = info or probe(layer_file)
     base_info = base_info or probe(base)
-    inside = min(entry["landed_s"] + 0.2, (entry["frames"] - 2) / float(fps))
+    # The frame rate arrives as the build wrote it, which is a fraction such as "30000/1001" for some videos.
+    rate = float(Fraction(str(fps)))
+    inside = min(entry["landed_s"] + 0.2, (entry["frames"] - 2) / rate)
     if entry["kind"] == "transition":
-        inside = max(0.0, entry["landed_s"] - 3.0 / float(fps))    # just before the frame is fully covered
+        inside = max(0.0, entry["landed_s"] - 3.0 / rate)    # just before the frame is fully covered
     at = entry["start_s"] + inside
     # The layer's frame is picked by its number, not by seeking, because seeking a transparent WebM is not exact.
-    number = int(round(inside * float(fps)))
+    number = int(round(inside * rate))
     command = ["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.6f}", "-i", str(base), *_decoder(info), "-i",
                str(layer_file), "-filter_complex",
                f"[1:v]select=eq(n\\,{number}),setpts=PTS-STARTPTS,{_to_base_colour(info, base_info)}[l];[0:v][l]overlay=format=auto,"

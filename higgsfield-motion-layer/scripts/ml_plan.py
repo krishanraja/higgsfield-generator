@@ -355,29 +355,79 @@ KIND_KEYS = {
 }
 
 
-def load_assembly(path):
-    """The block layout of a faceless video, read from its assembly receipt (<video>.assembly.json)."""
+ASSEMBLERS = ("assemble_blocks.sh", "assemble_final.sh", "assemble_slides.sh", "assemble_partial_edit.sh")
+
+
+def _no_blocks(why):
+    """A receipt that was read but gives no block layout. Layers can still be placed in seconds."""
+    return {"blocks": 0, "starts": [], "total": None, "layout": "none", "why": why}
+
+
+def load_assembly(path, found_beside_video=False):
+    """The block layout of a faceless video, read from its assembly receipt (<video>.assembly.json).
+
+    The faceless-video skill has four assemblers and their receipts differ:
+
+      - assemble_blocks.sh gives blocks, clip_seconds and last_seconds: equal blocks and a last one of its own length;
+      - assemble_final.sh gives blocks and clip_seconds: every block is the same length;
+      - assemble_slides.sh, one take for each beat, gives per_beat with each beat's start: a beat is a block;
+      - assemble_slides.sh frame by frame, and assemble_partial_edit.sh, give no layout of blocks.
+
+    A receipt with no layout is returned with "blocks" 0 and the reason in "why", so a plan that uses only seconds
+    still works and a layer that names a block is told the reason. A file that is not a receipt at all raises
+    PlanError, unless found_beside_video is true: a file the user did not name is never a reason to stop.
+    """
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("it is not one group in braces")
     except (OSError, ValueError) as exc:
+        if found_beside_video:
+            return _no_blocks(f"the assembly receipt {path} could not be read ({exc})")
         raise PlanError(f"The assembly receipt {path} could not be read: {exc}") from None
+    script = data.get("script")
     try:
-        blocks, clip, last = int(data["blocks"]), float(data["clip_seconds"]), float(data["last_seconds"])
+        if "blocks" in data and "clip_seconds" in data:
+            blocks, clip = int(data["blocks"]), float(data["clip_seconds"])
+            last = float(data.get("last_seconds", clip))
+            if blocks < 1 or clip <= 0 or last <= 0:
+                raise ValueError
+            return {"blocks": blocks, "clip_seconds": clip, "last_seconds": last, "layout": "blocks",
+                    "starts": [i * clip for i in range(blocks)], "total": (blocks - 1) * clip + last}
+        if isinstance(data.get("per_beat"), list) and data["per_beat"]:
+            starts = [float(beat["start_s"]) for beat in data["per_beat"]]
+            lengths = [float(beat["slide_s"]) for beat in data["per_beat"]]
+            if starts != sorted(starts) or starts[0] < 0 or min(lengths) <= 0:
+                raise ValueError
+            return {"blocks": len(starts), "layout": "beats", "starts": starts, "total": starts[-1] + lengths[-1]}
     except (KeyError, TypeError, ValueError):
-        raise PlanError(f"The assembly receipt {path} does not say how many blocks the video has or how long "
-                        f"each one is. It must come from assemble_blocks.sh.") from None
-    starts = [i * clip for i in range(blocks)]
-    return {"blocks": blocks, "clip_seconds": clip, "last_seconds": last, "starts": starts,
-            "total": (blocks - 1) * clip + last}
+        pass
+    else:
+        if script in ASSEMBLERS:
+            return _no_blocks(f"the assembly receipt {path} comes from {script}, which does not cut the video into "
+                              f"blocks")
+    if found_beside_video:
+        return _no_blocks(f"the assembly receipt {path} does not say where the video's blocks start")
+    raise PlanError(f"The assembly receipt {path} does not say how many blocks the video has or how long "
+                    f"each one is. Receipts from assemble_blocks.sh, assemble_final.sh and assemble_slides.sh "
+                    f"(one take for each beat) do. Give every time in seconds with \"at\" instead, and pass "
+                    f"--no-assembly.") from None
+
+
+def _need_blocks(assembly, where, what):
+    _need(assembly is not None,
+          f"{where}: {what}, so the assembly receipt is needed. Pass --assembly <video>.assembly.json, or give "
+          f"\"at\" in seconds instead.")
+    _need(assembly["blocks"] > 0,
+          f"{where}: {what}, and {assembly.get('why', 'the assembly receipt gives no blocks')}. Give \"at\" in "
+          f"seconds instead.")
 
 
 def _start_seconds(layer, where, assembly, seconds):
     has_at, has_cut = "at" in layer, "cut" in layer
     if layer["kind"] == "transition" and has_cut:
         _need(not has_at, f"{where}: give \"cut\" or \"at\", not both.")
-        _need(assembly is not None,
-              f"{where}: \"cut\" places the transition on the join after a block, so the assembly receipt is "
-              f"needed. Pass --assembly <video>.assembly.json, or give \"at\" in seconds instead.")
+        _need_blocks(assembly, where, "\"cut\" places the transition on the join after a block")
         cut = layer["cut"]
         _need(isinstance(cut, int) and not isinstance(cut, bool) and 1 <= cut < assembly["blocks"],
               f"{where}: \"cut\" is {cut!r}. The video has {assembly['blocks']} blocks, so the joins are numbered "
@@ -389,9 +439,7 @@ def _start_seconds(layer, where, assembly, seconds):
     if isinstance(at, dict):
         _need(set(at) <= {"block", "offset"} and "block" in at,
               f"{where}: \"at\" as a group takes \"block\" and \"offset\" only.")
-        _need(assembly is not None,
-              f"{where}: \"at\" names a block, so the assembly receipt is needed. Pass --assembly "
-              f"<video>.assembly.json, or give \"at\" in seconds instead.")
+        _need_blocks(assembly, where, "\"at\" names a block")
         block = at["block"]
         _need(isinstance(block, int) and not isinstance(block, bool) and 1 <= block <= assembly["blocks"],
               f"{where}: block {block!r} does not exist. The video has blocks 1 to {assembly['blocks']}.")

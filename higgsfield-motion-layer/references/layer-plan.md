@@ -50,6 +50,18 @@ A layer's start is given in one of three ways.
 2. **A block and an offset**: `"at": {"block": 3, "offset": 1.5}` starts one and a half seconds into the third block. Blocks are numbered from 1. This needs the assembly receipt that the faceless-video skill writes beside its video, `<video>.assembly.json`. The scripts find it by themselves when it sits beside the video; otherwise pass `--assembly`.
 3. **A join, for a transition only**: `"cut": 2` centres the transition on the join after the second block, so the picture changes while the frame is fully covered. This also needs the assembly receipt.
 
+The faceless-video skill has four assembly scripts, and their receipts do not all say where blocks start:
+
+| The video came from | What a block is | Placing by block or join |
+|---|---|---|
+| `assemble_blocks.sh` | One clip with its narration. The last block can be shorter. | Works. |
+| `assemble_final.sh` | One clip with its narration. Every block is the same length. | Works. |
+| `assemble_slides.sh`, with one narration take for each beat | One beat. Beats differ in length, and each starts where the receipt says. | Works. Block 3 is the third beat. |
+| `assemble_slides.sh`, frame by frame over one narration | The receipt lists frames, not blocks. | Give seconds with `"at"`. |
+| `assemble_partial_edit.sh` | The receipt lists the patched stretches, not blocks. | Give seconds with `"at"`. |
+
+A receipt that gives no blocks never stops a plan that uses only seconds. A layer that names a block in such a video is refused, and the message names the script the receipt came from. To leave a receipt unread, pass `--no-assembly`.
+
 Every start and length is moved to the nearest whole frame of the video. The `check` command prints the times it will use.
 
 A layer is fully clear on its first and last frame. It arrives over about half a second and leaves over a little less, so give a layer that must be read at least three seconds.

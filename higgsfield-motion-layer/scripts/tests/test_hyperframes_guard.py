@@ -178,6 +178,45 @@ class Guard(unittest.TestCase):
             hf.render(self.root / "no-layer", self.root / "x.mov", "24", stub, str(self.browser))
         self.assertIn("has no index.html", str(caught.exception))
 
+    def test_a_tool_that_cannot_be_started_is_named_in_one_plain_message(self):
+        import subprocess
+        import sys
+        stub = helpers.make_stub(self.root / "hf")
+        program = stub / "node_modules" / ".bin" / "hyperframes"
+        program.write_text("#!/no/such/interpreter\n")
+        for mode in ("on", "auto"):
+            with self.assertRaises(hf.RenderError) as caught:
+                hf.render(self.project, self.root / "x.mov", "24", stub, str(self.browser), network=mode)
+            self.assertIn("HyperFrames could not be started from", str(caught.exception), mode)
+            self.assertNotIn("Traceback", str(caught.exception), mode)
+            self.assertNotIn("--network on", str(caught.exception), mode)
+        # The sandbox helper itself says it in one line, with a code of its own, and shows no traceback.
+        result = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import ml_netoff, "
+                                 "socket; socket.if_nameindex = lambda: [(1, 'lo')]; "
+                                 "import fcntl; fcntl.ioctl = lambda *a: b'lo' + bytes(14) + bytes(2); "
+                                 "sys.exit(ml_netoff.main(['ml_netoff', '/no/such/program']))", str(helpers.SCRIPTS)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, hf.NOT_STARTED, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("/no/such/program", result.stderr)
+
+    def test_a_folder_given_relative_to_here_is_made_absolute_before_the_tool_starts(self):
+        import os
+        if not helpers.have_ffmpeg():
+            self.skipTest("FFmpeg is not on this machine")
+        helpers.make_stub(self.root / "hf")
+        here = os.getcwd()
+        os.chdir(self.root)
+        try:
+            hf.render("layer", "out.mov", "24", "hf", "stand-in-browser", network="on")
+            hf.render("layer", "out2.mov", "24", None, None, network="on",
+                      environ={**helpers.clean_env(), hf.INSTALL_ENV: "hf", hf.BROWSER_ENV: "stand-in-browser"})
+        finally:
+            os.chdir(here)
+        self.assertTrue((self.root / "out.mov").is_file() and (self.root / "out2.mov").is_file())
+        for call in helpers.stub_calls(self.root / "hf"):
+            self.assertTrue(Path(call["env"]["HYPERFRAMES_BROWSER_PATH"]).is_absolute())
+
     def test_install_refuses_the_skill_folder_and_uses_the_lock_file(self):
         with self.assertRaises(hf.RenderError) as caught:
             hf.install(helpers.SKILL / "hyperframes-pin" / "here")

@@ -29,7 +29,12 @@ def main(argv):
         fcntl.ioctl(sock, SIOCSIFFLAGS, struct.pack("16sH", b"lo", flags | IFF_UP))
     if len(argv) < 2:
         return 0
-    os.execvp(argv[1], argv[1:])
+    try:
+        os.execvp(argv[1], argv[1:])
+    except OSError as exc:
+        # Say it in one line and with a code of its own, so the caller can tell "never started" from "failed".
+        print(f"{exc.strerror or exc} ({argv[1]})", file=sys.stderr)
+        return 96
 
 
 if __name__ == "__main__":
