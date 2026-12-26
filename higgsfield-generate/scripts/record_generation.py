@@ -4,8 +4,8 @@
 The record is a ledger file with one JSON object per line. It sits beside the
 assembly receipt: a video written to `final.mp4` has its receipt in
 `final.mp4.assembly.json` and its generations in `final.mp4.generations.jsonl`.
-Lines are only ever added. When a job appears more than once, the last line is
-the current one.
+Lines are only ever added. When a job appears more than once, the newest line is
+the current one, and a finished line is never replaced by an unfinished one.
 
 This script never calls Higgsfield and never spends credits. It reads files
 that are already on disk and writes the ledger.
@@ -36,6 +36,15 @@ MODEL_FIELDS = ("job_set_type", "model", "jst", "model_id")
 URL_FIELDS = ("url", "result_url", "preview", "output_url")
 LIST_FIELDS = ("results", "jobs", "items", "data", "generation_provenance")
 COUNTED_STATUS = "completed"
+# Words a job may use for "finished well". Each is written to the record as `completed`,
+# so a finished job counts whichever word the tool used.
+FINISHED_WORDS = frozenset(
+    {"completed", "complete", "succeeded", "success", "successful", "done", "finished"})
+# A job in one of these states has not ended. Any other status is an ending.
+UNFINISHED_STATUSES = frozenset(
+    {"submitted", "queued", "pending", "waiting", "started", "running", "in_progress",
+     "processing", "unknown"})
+ESTIMATE_SOURCE = "quote"
 
 
 class RecordError(Exception):
@@ -86,6 +95,59 @@ def _time(value: str | None) -> str:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
     return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normal_status(value: Any) -> str:
+    """Return the status in lower case, with every word for "finished well" as `completed`."""
+    word = str(value or "").strip().lower()
+    return COUNTED_STATUS if word in FINISHED_WORDS else word
+
+
+def _rank(row: dict[str, Any]) -> tuple[bool, str]:
+    """Order two lines for one job: an ending beats a state in progress, then the newer wins."""
+    finished = normal_status(row.get("status")) not in UNFINISHED_STATUSES
+    return finished, str(row.get("recorded_at") or "")
+
+
+def current_jobs(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Return the line that counts for each job id.
+
+    The newest line counts. A finished line is never replaced by an unfinished one, so an
+    old `submitted` line that arrives late (from a merge, or from waiting again on a job
+    that had already ended) cannot undo a result. Between equal lines the later one wins.
+    """
+    jobs: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.get("event") == "generation" and isinstance(row.get("job_id"), str):
+            old = jobs.get(row["job_id"])
+            if old is None or _rank(row) >= _rank(old):
+                jobs[row["job_id"]] = row
+    return jobs
+
+
+def rows_to_merge(target: list[dict[str, Any]],
+                  source: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Choose the source lines worth copying. Return them and how many older ones were left out.
+
+    A source line is left out when the target already holds a line for the same job that
+    outranks it. A line the target already holds is passed on, so it is counted as
+    already there.
+    """
+    current = current_jobs(target)
+    keep: list[dict[str, Any]] = []
+    older = 0
+    for row in source:
+        job_id = row.get("job_id") if row.get("event") == "generation" else None
+        if isinstance(job_id, str):
+            old = current.get(job_id)
+            if old is not None and _rank(row) < _rank(old) and not any(
+                    _same(row, line) for line in target):
+                older += 1
+                continue
+            if old is None or _rank(row) >= _rank(old):
+                current[job_id] = row
+        keep.append(row)
+    return keep, older
 
 
 def read_ledger(path: str | Path) -> list[dict[str, Any]]:
@@ -155,6 +217,7 @@ def generation_row(
 ) -> dict[str, Any]:
     """Build one checked generation record."""
     amount = _credits(credits)
+    reported = _clean("status", status, 40).lower()
     row: dict[str, Any] = {
         "schema": SCHEMA,
         "event": "generation",
@@ -163,10 +226,12 @@ def generation_row(
         "model": _clean("model", model),
         "credits": amount,
         "credits_source": (credits_source or "stated") if amount is not None else "unknown",
-        "status": _clean("status", status, 40).lower(),
+        "status": normal_status(reported),
         "recorded_at": _time(at),
         "source": source,
     }
+    if row["status"] != reported:
+        row["reported_status"] = reported
     quoted = _credits(quoted_credits)
     if quoted is not None:
         row["quoted_credits"] = quoted
@@ -339,45 +404,82 @@ def week_of(day: str) -> str:
     return (date - dt.timedelta(days=date.weekday())).isoformat()
 
 
+def _split_credits(job: dict[str, Any]) -> tuple[str, float]:
+    """Say which total a job's credits belong to: reported, quoted, quoted_unfinished or unknown.
+
+    A figure the job reported or a person stated is known. A cost quote is an estimate:
+    it is kept apart, and it is counted only while the job is finished or still running.
+    """
+    amount = job.get("credits")
+    amount = amount if isinstance(amount, (int, float)) and not isinstance(amount, bool) else None
+    if amount is not None and job.get("credits_source") != ESTIMATE_SOURCE:
+        return "reported", float(amount)
+    quote = job.get("quoted_credits")
+    quote = quote if isinstance(quote, (int, float)) and not isinstance(quote, bool) else None
+    estimate = amount if amount is not None else quote
+    if estimate is None:
+        return "unknown", 0.0
+    status = normal_status(job.get("status"))
+    if status == COUNTED_STATUS:
+        return "quoted", float(estimate)
+    if status in UNFINISHED_STATUSES:
+        return "quoted_unfinished", float(estimate)
+    return "unknown", 0.0
+
+
+def _empty_piece() -> dict[str, Any]:
+    return {"generations": 0, "completed": 0, "credits": 0.0, "credits_quoted": 0.0,
+            "credits_unknown": 0, "models": []}
+
+
 def summarise(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Count the ledger. The last line for a job is the one that counts."""
-    jobs: dict[str, dict[str, Any]] = {}
+    """Count the ledger. `current_jobs` picks the line that counts for each job."""
+    jobs = current_jobs(rows)
     first_published: dict[str, dict[str, Any]] = {}
     for row in rows:
-        if row.get("event") == "generation" and isinstance(row.get("job_id"), str):
-            jobs[row["job_id"]] = row
-        elif row.get("event") == "published" and isinstance(row.get("piece"), str):
+        if row.get("event") == "published" and isinstance(row.get("piece"), str):
             old = first_published.get(row["piece"])
             if old is None or str(row.get("published_on")) < str(old.get("published_on")):
                 first_published[row["piece"]] = row
     pieces: dict[str, dict[str, Any]] = {}
+    totals = {"reported": 0.0, "quoted": 0.0, "quoted_unfinished": 0.0}
+    counts = {"reported": 0, "quoted": 0, "quoted_unfinished": 0, "unknown": 0}
+    completed = 0
     for job in jobs.values():
-        piece = pieces.setdefault(
-            str(job.get("piece")),
-            {"generations": 0, "completed": 0, "credits": 0.0, "credits_unknown": 0, "models": []},
-        )
+        piece = pieces.setdefault(str(job.get("piece")), _empty_piece())
         piece["generations"] += 1
-        piece["completed"] += job.get("status") == COUNTED_STATUS
-        if isinstance(job.get("credits"), (int, float)):
-            piece["credits"] += job["credits"]
-        else:
+        done = normal_status(job.get("status")) == COUNTED_STATUS
+        piece["completed"] += done
+        completed += done
+        group, amount = _split_credits(job)
+        counts[group] += 1
+        if group == "reported":
+            piece["credits"] += amount
+        elif group == "quoted":
+            piece["credits_quoted"] += amount
+        elif group == "unknown":
             piece["credits_unknown"] += 1
+        if group in totals:
+            totals[group] += amount
         if job.get("model") not in piece["models"]:
             piece["models"].append(job.get("model"))
     weeks: dict[str, list[str]] = {}
     for name, row in first_published.items():
         made_here = pieces.get(name, {}).get("completed", 0) > 0
-        pieces.setdefault(name, {"generations": 0, "completed": 0, "credits": 0.0,
-                                 "credits_unknown": 0, "models": []})
+        pieces.setdefault(name, _empty_piece())
         pieces[name]["published_on"] = row.get("published_on")
         pieces[name]["published_url"] = row.get("url")
         if made_here:
             weeks.setdefault(week_of(str(row["published_on"])), []).append(name)
     return {
         "generations": len(jobs),
-        "completed": sum(j.get("status") == COUNTED_STATUS for j in jobs.values()),
-        "credits": round(sum(p["credits"] for p in pieces.values()), 4),
-        "credits_unknown": sum(p["credits_unknown"] for p in pieces.values()),
+        "completed": completed,
+        "credits": round(totals["reported"], 4),
+        "credits_quoted": round(totals["quoted"], 4),
+        "credits_quoted_generations": counts["quoted"],
+        "credits_quoted_unfinished": round(totals["quoted_unfinished"], 4),
+        "credits_quoted_unfinished_generations": counts["quoted_unfinished"],
+        "credits_unknown": counts["unknown"],
         "pieces": pieces,
         "published_pieces_by_week": {week: sorted(names) for week, names in sorted(weeks.items())},
     }
@@ -402,9 +504,11 @@ def _ledger(args: argparse.Namespace) -> Path:
     )
 
 
-def _report(ledger: Path, added: int, skipped: int) -> None:
+def _report(ledger: Path, added: int, skipped: int, older: int = 0) -> None:
     already = f" {skipped} were already there." if skipped else ""
-    print(f"Recorded {added} line(s) in {ledger}.{already}")
+    left_out = (f" {older} older line(s) were left out, because the record already holds a "
+                "newer line for the same job.") if older else ""
+    print(f"Recorded {added} line(s) in {ledger}.{already}{left_out}")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -429,8 +533,11 @@ def _parser() -> argparse.ArgumentParser:
     piece(add)
     add.add_argument("--job-id", required=True)
     add.add_argument("--model", required=True)
-    add.add_argument("--credits", help="Credits the job used. Leave it out when you do not know.")
-    add.add_argument("--credits-source", choices=("job", "quote", "stated"), default="stated")
+    add.add_argument("--credits", help="Credits the job used. Leave it out when you do not know. "
+                                       "A cost quote goes in --quoted-credits, not here.")
+    add.add_argument("--credits-source", choices=("job", "quote", "stated"), default="stated",
+                     help="Who gave the figure: the job, a person (stated), or a cost quote. "
+                          "A figure marked quote is counted as an estimate.")
     add.add_argument("--quoted-credits", help="Credits the cost quote gave before the job ran.")
     add.add_argument("--status", default=COUNTED_STATUS)
     add.add_argument("--kind", help="What was made: image, video, audio or 3d.")
@@ -482,10 +589,19 @@ def run(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0
-        unknown = result["credits_unknown"]
         print(f"{result['generations']} generation(s) are recorded, {result['completed']} completed.")
-        print(f"{result['credits']:g} credit(s) are known to be used; "
-              f"{unknown} generation(s) have no credit figure.")
+        print(f"{result['credits']:g} credit(s) are known to be used: a job reported them or "
+              "a person stated them.")
+        if result["credits_quoted_generations"]:
+            print(f"{result['credits_quoted']:g} more credit(s) are cost quotes for "
+                  f"{result['credits_quoted_generations']} completed generation(s) that reported "
+                  "no figure. A quote is an estimate, not the bill.")
+        if result["credits_quoted_unfinished_generations"]:
+            print(f"{result['credits_quoted_unfinished']:g} credit(s) are quoted for "
+                  f"{result['credits_quoted_unfinished_generations']} generation(s) that have "
+                  "not finished.")
+        print(f"{result['credits_unknown']} generation(s) have no credit figure and no quote "
+              "that counts.")
         if not result["published_pieces_by_week"]:
             print("No published piece is recorded yet.")
         for week, names in result["published_pieces_by_week"].items():
@@ -493,6 +609,7 @@ def run(argv: list[str] | None = None) -> int:
                   f"{', '.join(names)}.")
         return 0
     ledger = _ledger(args)
+    older = 0
     if args.command == "add":
         rows = [generation_row(
             piece=args.piece, job_id=args.job_id, model=args.model, credits=args.credits,
@@ -514,11 +631,12 @@ def run(argv: list[str] | None = None) -> int:
                 raise RecordError(f"The ledger {source} does not exist.")
             rows.extend(row for row in read_ledger(source)
                         if not args.piece or row.get("piece") == args.piece)
+        rows, older = rows_to_merge(read_ledger(ledger), rows)
     else:
         rows = [published_row(piece=args.piece, url=args.url,
                               published_on=args.published_on, at=args.at)]
     added, skipped = append_rows(ledger, rows)
-    _report(ledger, added, skipped)
+    _report(ledger, added, skipped, older)
     return 0
 
 

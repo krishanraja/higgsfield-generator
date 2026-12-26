@@ -153,6 +153,101 @@ class GenerationRecordTest(unittest.TestCase):
         missing = cli("merge", "--ledger", str(self.ledger), "--from", str(self.folder / "none"))
         self.assertEqual(missing.returncode, 2)
 
+    def test_merge_never_puts_an_older_line_over_a_newer_one(self):
+        session = self.folder / "session.jsonl"
+        add = ("add", "--piece", "p", "--job-id", "job-1", "--model", "m")
+        # The times: one case a day apart, one case all in the same second.
+        for submitted_at, completed_at in (("2026-12-27T09:00:00Z", AT), (AT, AT)):
+            for path in (session, self.ledger):
+                path.unlink(missing_ok=True)
+            cli(*add, "--ledger", str(session), "--status", "submitted", "--at", submitted_at)
+            cli(*add, "--ledger", str(session), "--credits", "1", "--at", completed_at)
+            cli(*add, "--ledger", str(self.ledger), "--credits", "1", "--at", completed_at)
+            cli("publish", "--ledger", str(self.ledger), "--piece", "p",
+                "--url", "https://example.test/p", "--published-on", "2026-12-30")
+            done = cli("merge", "--ledger", str(self.ledger), "--from", str(session))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("Recorded 0 line(s)", done.stdout)
+            self.assertIn("1 were already there.", done.stdout)
+            self.assertIn("1 older line(s) were left out, because the record already holds a "
+                          "newer line for the same job.", done.stdout)
+            result = json.loads(cli("summary", str(self.ledger), "--json").stdout)
+            self.assertEqual((result["generations"], result["completed"], result["credits"]),
+                             (1, 1, 1))
+            self.assertEqual(result["published_pieces_by_week"], {"2026-12-28": ["p"]})
+        # A newer line in the source is still copied, and so is a job the target lacks.
+        cli(*add, "--ledger", str(session), "--credits", "2", "--at", "2026-12-29T09:00:00Z")
+        cli("add", "--ledger", str(session), "--piece", "p", "--job-id", "job-2", "--model", "m",
+            "--status", "submitted", "--at", "2026-12-27T09:00:00Z")
+        done = cli("merge", "--ledger", str(self.ledger), "--from", str(session))
+        self.assertIn("Recorded 2 line(s)", done.stdout)
+        result = json.loads(cli("summary", str(self.ledger), "--json").stdout)
+        self.assertEqual((result["generations"], result["completed"], result["credits"]),
+                         (2, 1, 2))
+
+    def test_a_finished_line_is_never_replaced_by_an_unfinished_one(self):
+        def row(status, at, **more):
+            return record.generation_row(piece="p", job_id="j", model="m", status=status,
+                                         at=at, **more)
+        late_start = [row("completed", "2026-12-28T09:00:00Z", credits=3),
+                      row("submitted", "2026-12-27T09:00:00Z"),
+                      row("running", "2026-12-29T09:00:00Z")]
+        self.assertEqual(record.current_jobs(late_start)["j"]["status"], "completed")
+        self.assertEqual(record.summarise(late_start)["credits"], 3)
+        newer_ending = late_start + [row("failed", "2026-12-30T09:00:00Z")]
+        self.assertEqual(record.current_jobs(newer_ending)["j"]["status"], "failed")
+        in_order = [row("submitted", AT), row("running", AT), row("completed", AT)]
+        self.assertEqual(record.current_jobs(in_order)["j"]["status"], "completed")
+        self.assertEqual(record.current_jobs(in_order[:2])["j"]["status"], "running")
+
+    def test_every_word_for_finished_is_written_and_counted_as_completed(self):
+        for word in ("succeeded", "Success", "done", "DONE", "finished", "complete"):
+            row = record.generation_row(piece="p", job_id=word, model="m", status=word)
+            self.assertEqual((row["status"], row["reported_status"]), ("completed", word.lower()))
+        plain = record.generation_row(piece="p", job_id="j", model="m", status="completed")
+        self.assertNotIn("reported_status", plain)
+        self.assertEqual(record.generation_row(piece="p", job_id="j", model="m",
+                                               status="Failed")["status"], "failed")
+        job = self.folder / "job.json"
+        job.write_text(json.dumps({"id": "s1", "model": "m", "status": "succeeded"}))
+        cli("from-job", "--ledger", str(self.ledger), "--piece", "p", "--job-json", str(job))
+        cli("publish", "--ledger", str(self.ledger), "--piece", "p",
+            "--url", "https://example.test/p", "--published-on", "2026-12-30")
+        result = json.loads(cli("summary", str(self.ledger), "--json").stdout)
+        self.assertEqual((result["completed"], result["published_pieces_by_week"]),
+                         (1, {"2026-12-28": ["p"]}))
+        # A line written before this rule existed still counts.
+        old_line = {"event": "generation", "piece": "q", "job_id": "old", "model": "m",
+                    "status": "succeeded", "credits": None, "recorded_at": AT}
+        self.assertEqual(record.summarise([old_line])["completed"], 1)
+
+    def test_summary_keeps_a_cost_quote_apart_from_credits_known_to_be_used(self):
+        add = ("add", "--ledger", str(self.ledger), "--piece", "p", "--model", "m")
+        cli(*add, "--job-id", "reported", "--credits", "10", "--credits-source", "job")
+        cli(*add, "--job-id", "stated", "--credits", "5")
+        cli(*add, "--job-id", "quote-only", "--quoted-credits", "7")
+        cli(*add, "--job-id", "marked-quote", "--credits", "4", "--credits-source", "quote")
+        cli(*add, "--job-id", "both", "--credits", "9", "--credits-source", "job",
+            "--quoted-credits", "12")
+        cli(*add, "--job-id", "waiting", "--quoted-credits", "20", "--status", "submitted")
+        cli(*add, "--job-id", "failed", "--quoted-credits", "30", "--status", "failed")
+        cli(*add, "--job-id", "nothing")
+        result = json.loads(cli("summary", str(self.ledger), "--json").stdout)
+        self.assertEqual(result["credits"], 24)
+        self.assertEqual((result["credits_quoted"], result["credits_quoted_generations"]), (11, 2))
+        self.assertEqual((result["credits_quoted_unfinished"],
+                          result["credits_quoted_unfinished_generations"]), (20, 1))
+        self.assertEqual(result["credits_unknown"], 2)
+        self.assertEqual((result["pieces"]["p"]["credits"], result["pieces"]["p"]["credits_quoted"],
+                          result["pieces"]["p"]["credits_unknown"]), (24, 11, 2))
+        text = cli("summary", str(self.ledger)).stdout
+        self.assertIn("24 credit(s) are known to be used: a job reported them or a person "
+                      "stated them.", text)
+        self.assertIn("11 more credit(s) are cost quotes for 2 completed generation(s) that "
+                      "reported no figure. A quote is an estimate, not the bill.", text)
+        self.assertIn("20 credit(s) are quoted for 1 generation(s) that have not finished.", text)
+        self.assertIn("2 generation(s) have no credit figure and no quote that counts.", text)
+
     def test_a_damaged_ledger_is_reported_and_left_alone(self):
         self.ledger.write_text("not json\n")
         done = cli("add", "--ledger", str(self.ledger), "--piece", "p", "--job-id", "j",
