@@ -124,6 +124,20 @@ higgsfield generate create mirelo_text_to_audio \
   --wait
 ```
 
+## Virality Predictor reply shape
+
+A good final shape for a Virality Predictor (`brain_activity`) result:
+
+```text
+Overall score: 44/100
+Peak hook: 49% at 1s
+Sustain: 89%
+Strongest region: Visual Cortex
+Risk: Default Mode is high, which can indicate mind-wandering.
+
+Open report: <report_url>
+```
+
 ## Schema mismatches
 
 The CLI returns specific error messages for known shape mismatches:

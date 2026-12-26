@@ -22,7 +22,10 @@ Make `results.json` with `{"results":[...]}`, containing each actual completed j
 python3 "$SKILL_DIR/scripts/bind_scene_frame_results.py" --manifest timeline.json \
   --results results.json --out bound.json
 bash "$SKILL_DIR/scripts/assemble_slides.sh" --audio narration.wav --timeline bound.json \
-  --frames-dir frames --blocks "$FRAME_COUNT" --requested-seconds "$REQUESTED_SECONDS" --out final.mp4
+  --frames-dir frames --blocks "$FRAME_COUNT" --requested-seconds "$REQUESTED_SECONDS" --out final.mp4 \
+  --piece "<piece name>" --jobs results.json
 ```
+
+The assembler records every frame's job in `final.mp4.generations.jsonl` beside the receipt, as `generation-record.md` describes. Add the narration and reference jobs to `results.json`, or record them with `scripts/record_generation.py`.
 
 The assembler verifies ordering, references, aspect, frame density, duration and decode. Stop on a failed check. If captions were requested, time them against the continuous narration with `audio_to_captions.py --script story.json`, then use the caption burn and final review in `references/captions.md`. Verify three points in the result against the script, then deliver and optionally upload the actual final file.

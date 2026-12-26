@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Usage: assemble_final.sh --out final.mp4 --blocks N --manifest clips.txt --song song.wav
+# This copy also takes --piece NAME and --jobs FILE, and writes <out>.generations.jsonl: see references/generation-record.md.
 set -euo pipefail
 
 OUT="final.mp4"; CLIP=10; MUSIC=""; MVOL="0.10"; SFXVOL="0.12"; SFXSET=0; BLOCKS=""; MANIFEST=""; ALLOWMM=0; SONG=""; STEPPED=""; SCRIPT=""; SOFT_BLOCKS=""; ARGS=()
+PIECE=""; JOBS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
@@ -18,6 +20,8 @@ while [[ $# -gt 0 ]]; do
     --accept-soft-blocks) SOFT_BLOCKS="$2"; shift 2 ;;
     --subs) echo "ERROR: --subs was removed. Assemble first, then follow the bundled captions instructions using the clean voice takes and assembly receipt." >&2; exit 2 ;;
     --allow-mismatch) ALLOWMM=1; shift ;;
+    --piece) PIECE="$2"; shift 2 ;;   # this copy: the name written to the generation record
+    --jobs) JOBS="$2"; [[ -f "$JOBS" ]] || { echo "ERROR: --jobs file not found: $JOBS" >&2; exit 2; }; shift 2 ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) ARGS+=("$1"); shift ;;
   esac
@@ -383,4 +387,5 @@ else
 fi
 mv "$SIDE_CANDIDATE" "$SIDE"
 echo "ASSEMBLY-SIDECAR: $SIDE" >&2
+bash "$(dirname "${BASH_SOURCE[0]}")/record_assembly.sh" "$FINAL_OUT" "$PIECE" "$JOBS" "" || true
 echo "DONE: $FINAL_OUT  (ONE file, ${pairs} blocks x ${CLIP}s = ${TOT}s, actual ${FDUR}s; decode-validated)" >&2

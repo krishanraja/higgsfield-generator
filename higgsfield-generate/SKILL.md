@@ -38,16 +38,24 @@ Before any other command:
    ```
 2. If `higgsfield account status` fails with `Session expired` / `Not authenticated`, ask the user to run `higgsfield auth login` (interactive) and wait for confirmation.
 
-
 ## UX Rules
 
 1. Be concise. No raw IDs, no JSON dumps in chat. Return the media URL from the CLI unchanged for generated assets, or the text summary for Virality Predictor.
 2. No internal jargon. Don't narrate "calling higgsfield cost", "polling job".
 3. Detect the user's language from the first message and reply in it. Technical args (`--aspect_ratio 16:9`) stay English.
 4. Don't batch-ask. Pick a sane default model and ask one thing at a time only if genuinely missing.
-5. Don't pre-estimate cost or optimize for cheaper models unless the user asks. Prefer the quality default first.
-6. Pass `--wait` to `generate create` so the command blocks until done and prints the result URL itself. Avoid the two-step `create` → `wait` pattern.
+5. Quote the cost before every paid job and tell the user the credits before spending (see "Before any paid job"). Prefer the quality default first; do not switch to a cheaper model unless the user asks.
+6. Submit paid jobs with `scripts/paid_job.py run`, which keeps the job id, waits and records. When you call the CLI directly, pass `--wait` so the command blocks until done and prints the result URL itself, and save the job id.
 7. Prompt-only or explanation-only requests return text without submitting a job.
+
+## Before any paid job
+
+Four safeguards apply to every model and workflow here. `scripts/paid_job.py` in this skill's folder carries them; `references/paid-job-safeguards.md` has the commands, the job types and every exact message. Record every job, and later the published link, with `scripts/record_generation.py`; see `references/generation-record.md`.
+
+1. **Media.** Pick the job type and give the media it needs. If one is missing, tell the user the exact message and stop; do not submit to find out.
+2. **Changed settings.** Show every setting the model would change (length, shape, size) before spending. Never change one quietly.
+3. **Cost first.** Run `higgsfield generate cost` (`paid_job.py quote`), say the credits, and submit only what the user agreed to. If no estimate exists, say so before spending.
+4. **Failure.** Stop waiting at once on a real failure. On a timeout or lost connection keep the job id and wait again; never submit the same job twice.
 
 ## Discovery guardrail
 
@@ -117,7 +125,7 @@ If the user says "analyze this video", "score this ad", "evaluate the hook", or 
    For the actual `--model` ID to pass to `higgsfield generate create`, run `higgsfield model list --json | jq` to map display names to IDs. See `references/model-catalog.md` for the full table.
 
 2. **Pass media inputs straight to flags.** Media flags accept a local file path **or** a UUID. CLI auto-uploads paths and auto-detects job vs upload for UUIDs. No need to pre-upload. Each model declares accepted media roles or `*_references` params — see `references/media-inputs.md`.
-3. **Validate quickly.** If unsure of params, run `higgsfield model get <jst> --json` once and pass only what's needed. Validate the preferred model before falling back to an older one. Use schema defaults otherwise. The server returns `adjustments` for non-fatal coercions (e.g. `aspect_ratio=99:99` → closest match) and a structured error for invalid declared-param values.
+3. **Validate quickly.** If unsure of params, run `higgsfield model get <jst> --json` once and pass only what's needed. Validate the preferred model before falling back to an older one. Use schema defaults otherwise. The server returns `adjustments` for non-fatal coercions (e.g. `aspect_ratio=99:99` → closest match) and a structured error for invalid declared-param values. Show any adjustment to the user before spending.
 4. **Submit and wait in one shot.** `higgsfield generate create <jst> [--prompt "..."] [media flags] [param flags] --wait`. Blocks until terminal status and prints the result on stdout. Tunables: `--wait-timeout 20m` (default 10m), `--wait-interval 5s` (default 3s). Virality Predictor does not need a prompt; pass `--video`.
 5. **Deliver.** For generated media and 3D assets, send the primary result URL plus a one-line summary (model, duration if video; GLB/asset URL for 3D). For Virality Predictor, deliver the scores, business interpretation, and the Open report link. Do not surface Virality Predictor `.glb`, `.bin`, or region-table internals in normal chat output.
 
@@ -284,17 +292,7 @@ The result is text, not a generated image/video. Report the overall score, peak 
 
 The CLI prints an Open report URL like `https://<app-domain>/apps/virality-predictor?resultJobId=<job_id>`. Send that URL for the visual report. Raw artifact URLs such as `brain_example_url`, `vertexMapBinaryUrl`, and `vertexMapUrl` are implementation details; mention them only when the user asks for raw data or implementation details.
 
-Good final shape:
-
-```text
-Overall score: 44/100
-Peak hook: 49% at 1s
-Sustain: 89%
-Strongest region: Visual Cortex
-Risk: Default Mode is high, which can indicate mind-wandering.
-
-Open report: <report_url>
-```
+See `references/media-inputs.md` for a good final shape of the reply.
 
 ## Errors
 
@@ -315,6 +313,8 @@ Load on demand:
 - `references/prompt-engineering.md` — writing prompts that work
 - `references/media-inputs.md` — image/video/audio reference flows and Virality Predictor video analysis
 - `references/troubleshooting.md` — common errors and fixes
+- `references/paid-job-safeguards.md` — media per job type, changed settings, cost quote, failure handling
+- `references/generation-record.md` — the ledger of piece, job id, model, credits and time
 - `references/marketing-avatars.md` — preset vs custom avatars
 - `references/marketing-products.md` — URL fetch vs manual product create
 - `references/marketing-setup-items.md` — hooks/settings discovery and usage

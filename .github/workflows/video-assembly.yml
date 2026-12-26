@@ -1,17 +1,21 @@
-# The two video helper tests that need FFmpeg. Upstream keeps its own check free of
-# dependencies, so these live in a separate file: validate-skills.yml stays as upstream
-# writes it and keeps merging cleanly. Local fixtures only; no account, no paid call.
+# This copy's own checks. Upstream keeps its check free of dependencies, so these live in
+# a separate file: validate-skills.yml stays as upstream writes it and keeps merging cleanly.
+# Local fixtures and a stand-in for the command-line tool only; no account, no paid call.
+#   assembly: the video helper tests that need FFmpeg.
+#   records:  the generation record and the paid-job safeguards, which need only Python.
 name: Video assembly
 
 on:
   pull_request:
     paths:
       - "higgsfield-faceless-video/**"
+      - "higgsfield-generate/**"
       - ".github/workflows/video-assembly.yml"
   push:
     branches: [main]
     paths:
       - "higgsfield-faceless-video/**"
+      - "higgsfield-generate/**"
       - ".github/workflows/video-assembly.yml"
 
 permissions:
@@ -34,3 +38,18 @@ jobs:
         run: pip install --quiet pillow numpy
       - run: python3 higgsfield-faceless-video/scripts/tests/test_assembly.py
       - run: python3 higgsfield-faceless-video/scripts/tests/test_modes.py
+      - run: python3 higgsfield-faceless-video/scripts/tests/test_record_wiring.py
+
+  records:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 higgsfield-generate/scripts/tests/test_generation_record.py
+      - run: python3 higgsfield-generate/scripts/tests/test_paid_job.py
+      - run: python3 higgsfield-faceless-video/scripts/tests/test_record_assembly.py
+      - name: The generate skill stays within its line count
+        run: python3 higgsfield-generate/scripts/tests/test_skill_size.py
