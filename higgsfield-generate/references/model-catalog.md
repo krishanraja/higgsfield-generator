@@ -116,7 +116,7 @@ higgsfield model list --json > models.json
 python3 "$SKILL_DIR/scripts/check_model_notes.py" --models models.json
 ```
 
-The script lists every live id these notes do not name, every id above that the live list now confirms, and every id above that the live list does not hold. Move a confirmed id into the tables above with its purpose and provider, add its media roles to `media-inputs.md`, and remove an id the tool does not hold.
+The script lists every live id these notes do not name, every id above that the live list now confirms, and every id above that the live list does not hold. It also lists any id above that these notes already use as a default or in a routing rule, which must not happen before the id is confirmed. Move a confirmed id into the tables above with its purpose and provider, add its media roles to `media-inputs.md`, and remove an id the tool does not hold.
 
 ---
 
