@@ -3,6 +3,10 @@
 # Local fixtures and a stand-in for the command-line tool only; no account, no paid call.
 #   assembly: the video helper tests that need FFmpeg.
 #   records:  the generation record and the paid-job safeguards, which need only Python.
+#   motion-layer: the motion-layer skill's plan, page, tool-guard and overlay tests, on synthetic clips with a
+#             stand-in for HyperFrames.
+#   motion-layer-render: one real render with the pinned HyperFrames and the browser on the runner. It is allowed
+#             to fail without failing the pull request, because it depends on the runner's browser.
 name: Video assembly
 
 on:
@@ -10,12 +14,14 @@ on:
     paths:
       - "higgsfield-faceless-video/**"
       - "higgsfield-generate/**"
+      - "higgsfield-motion-layer/**"
       - ".github/workflows/video-assembly.yml"
   push:
     branches: [main]
     paths:
       - "higgsfield-faceless-video/**"
       - "higgsfield-generate/**"
+      - "higgsfield-motion-layer/**"
       - ".github/workflows/video-assembly.yml"
 
 permissions:
@@ -54,3 +60,54 @@ jobs:
       - run: python3 higgsfield-generate/scripts/tests/test_model_notes.py
       - name: The generate skill stays within its line count
         run: python3 higgsfield-generate/scripts/tests/test_skill_size.py
+
+  motion-layer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_plan.py
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_compose.py
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_hyperframes_guard.py
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_overlay.py
+      - run: python3 higgsfield-motion-layer/scripts/tests/test_skill_shape.py
+      - name: The real-render test says it was skipped, because HyperFrames is not installed in this job
+        run: python3 higgsfield-motion-layer/scripts/tests/test_real_render.py
+
+  motion-layer-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install FFmpeg and a font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Install what the pixel checks import
+        run: pip install --quiet pillow numpy
+      - name: Install the pinned HyperFrames outside the repository
+        run: python3 higgsfield-motion-layer/scripts/motion_layer.py install --to "$RUNNER_TEMP/hyperframes"
+      - name: Render one layer of each tested kind and lay it over a synthetic clip
+        env:
+          MOTION_LAYER_REQUIRE_REAL: "1"
+        run: |
+          export MOTION_LAYER_HYPERFRAMES="$RUNNER_TEMP/hyperframes"
+          export MOTION_LAYER_BROWSER="$(command -v google-chrome || command -v chromium-browser || command -v chromium)"
+          python3 higgsfield-motion-layer/scripts/tests/test_real_render.py

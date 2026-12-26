@@ -156,6 +156,14 @@ def cmd_overlay(args):
     work, manifest = Path(args.work), _manifest(args.work)
     receipt = ml_overlay.overlay(args.video, manifest, _rendered_files(work, manifest), args.out, args.force, args.crf)
     receipt["hyperframes"] = ml_hyperframes.PIN_VERSION
+    # The record of which generations made this piece follows it to the new file, so the piece can still be counted.
+    record, carried = Path(str(args.video) + ".generations.jsonl"), Path(str(args.out) + ".generations.jsonl")
+    receipt["generation_record"] = ""
+    if record.is_file():
+        if not carried.exists() or args.force:
+            shutil.copyfile(record, carried)
+        receipt["generation_record"] = carried.name
+        say(f"GENERATION-RECORD: {carried}")
     side = Path(str(args.out) + ".layers.json")
     side.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     if receipt["contains_example_data"]:

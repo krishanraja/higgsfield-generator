@@ -89,6 +89,21 @@ class Guard(unittest.TestCase):
         self.assertIn("is version 0.10.76, and this skill is pinned to 0.10.75", str(caught.exception))
         self.assertEqual(helpers.stub_calls(other), [])
 
+    def test_an_old_node_is_named_before_the_tool_is_started(self):
+        stub = helpers.make_stub(self.root / "hf")
+        program = stub / "node_modules" / ".bin" / "hyperframes"
+        program.write_text("#!/usr/bin/env node\n")           # shaped like the real tool, which Node starts
+        real = hf.node_version
+        try:
+            for found, words in (((20, 11, 0), "Node.js is version 20.11.0"), (None, "Node.js is not installed")):
+                hf.node_version = lambda found=found: found
+                with self.assertRaises(hf.RenderError) as caught:
+                    hf.render(self.project, self.root / "x.mov", "24", stub, str(self.browser))
+                self.assertIn(words, str(caught.exception))
+                self.assertIn("22.19 or newer", str(caught.exception))
+        finally:
+            hf.node_version = real
+
     def test_the_pin_files_name_one_exact_version(self):
         package = json.loads((hf.PIN_DIR / "package.json").read_text())
         self.assertEqual(package["dependencies"], {"hyperframes": hf.PIN_VERSION})

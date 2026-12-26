@@ -160,6 +160,21 @@ class Overlay(unittest.TestCase):
         manifest = json.loads((folder / "work" / "build.json").read_text())
         self.assertEqual([(l["start_s"], l["end_s"]) for l in manifest["layers"]], [(3.5, 5.5), (2.75, 3.25)])
 
+    def test_the_generation_record_follows_the_piece(self):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        video = helpers.make_base(folder / "final.mp4", seconds=4)
+        line = json.dumps({"piece": "example-piece", "job_id": "example-job-id", "model": "example-model"}) + "\n"
+        Path(str(video) + ".generations.jsonl").write_text(line)
+        plan = folder / "plan.json"
+        plan.write_text(json.dumps({"layers": [PLAN["layers"][0]]}))
+        result = helpers.cli("run", "--plan", plan, "--video", video, "--out", folder / "out.mp4", "--hyperframes",
+                             helpers.make_stub(folder / "hf"), "--browser", self.browser)
+        self.assertEqual((folder / "out.mp4.generations.jsonl").read_text(), line)
+        self.assertIn("GENERATION-RECORD:", result.stderr)
+        self.assertEqual(json.loads((folder / "out.mp4.layers.json").read_text())["generation_record"],
+                         "out.mp4.generations.jsonl")
+        self.assertEqual(json.loads(Path(str(self.out) + ".layers.json").read_text())["generation_record"], "")
+
     def test_a_video_without_sound_still_works(self):
         folder = Path(tempfile.mkdtemp(dir=self.root))
         silent = helpers.make_base(folder / "silent.mp4", seconds=4, audio=False)

@@ -105,6 +105,16 @@ def node_version():
         return None
 
 
+def _runs_on_node(program):
+    """True when the program file is started by Node, as the real tool is. A test stand-in written in Python is not."""
+    try:
+        with open(Path(program).resolve(), "rb") as handle:
+            first = handle.readline(200)
+    except OSError:
+        return True
+    return not first.startswith(b"#!") or b"node" in first
+
+
 def find_browser(explicit=None, environ=None):
     """A browser already on this machine, or None. The tool is never allowed to download one."""
     env = os.environ if environ is None else environ
@@ -160,12 +170,13 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
     """Render one layer folder to a transparent video file with the pinned tool. Raises RenderError on any failure."""
     install_dir = Path(install_dir) if install_dir else default_install_dir(environ)
     program = binary(install_dir)
-    found = node_version()
-    if found is None:
-        raise RenderError("Node.js is not installed. HyperFrames needs Node 22.19 or newer.")
-    if found < MIN_NODE:
-        raise RenderError(f"Node.js is version {'.'.join(map(str, found))}, and HyperFrames {PIN_VERSION} needs "
-                          f"22.19 or newer.")
+    if _runs_on_node(program):
+        found = node_version()
+        if found is None:
+            raise RenderError("Node.js is not installed. HyperFrames needs Node 22.19 or newer.")
+        if found < MIN_NODE:
+            raise RenderError(f"Node.js is version {'.'.join(map(str, found))}, and HyperFrames {PIN_VERSION} needs "
+                              f"22.19 or newer.")
     chosen = find_browser(browser, environ)
     if not chosen:
         raise RenderError(

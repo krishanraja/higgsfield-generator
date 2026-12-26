@@ -19,7 +19,8 @@
         "./higgsfield-websites",
         "./higgsfield-faceless-video",
         "./higgsfield-video-explainer",
-        "./higgsfield-youtube-thumbnail"
+        "./higgsfield-youtube-thumbnail",
+        "./higgsfield-motion-layer"
       ]
     }
   ]

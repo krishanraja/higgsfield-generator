@@ -23,4 +23,6 @@ Find this skill's installed directory and retain its absolute path as `SKILL_DIR
 
 Read `references/production.md` for the generation, assembly, QC, recovery and delivery procedure. For subtitles, read `references/captions.md` and check its dependencies before paid generation. Read `references/creative.md` for style, assets, long-form planning and review, `references/styles.md` for style guidance, and `references/prompts.md` when writing the scene plan. The executable helper `scripts/assemble_blocks.sh` assembles ordered video/audio pairs without changing speech speed; read its usage before running it. The previous skill name is supported for existing installations.
 
+When a name, a figure, a chart, a map or a chapter title must appear exactly as written, do not ask a video model to draw it. After assembly and before captions, use the `higgsfield-motion-layer` skill, which lays exact graphics over the assembled video and spends no credits.
+
 Record every generation: its piece, job id, model, credits and time. Save each job's JSON as soon as its id comes back, pass the saved file to the assembly script with `--jobs` and name the piece with `--piece`; the script writes `<out>.generations.jsonl` beside the assembly receipt. When the piece goes live, record its public link. Read `references/generation-record.md` for the commands.

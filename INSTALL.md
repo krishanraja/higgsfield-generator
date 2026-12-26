@@ -11,6 +11,7 @@ These skills ship in this repo:
 - **`higgsfield-faceless-video`** — narrated faceless videos with live style-preset selection
 - **`higgsfield-video-explainer`** — compatibility entry for explainers
 - **`higgsfield-youtube-thumbnail`** — truthful YouTube thumbnails and vertical video covers with controlled variants
+- **`higgsfield-motion-layer`** — exact titles, lower thirds, charts, maps and transitions laid over a finished video. This skill is in this copy only: the install commands below that fetch upstream do not bring it, and upstream's count of nine skills does not include it. Clone this copy and run `./setup` to get it.
 
 They chain: `higgsfield-soul-id` returns a Soul ID consumable by `higgsfield-generate` (Soul models and identity-aware Marketing Studio jobs). `higgsfield-brandkit` coordinates Recraft, Seedream, GPT Image, and local deterministic tools into one approved visual system. `higgsfield-product-photoshoot` is the single entry point for professional brand product visuals; `higgsfield-marketplace-cards` is the marketplace product card pipeline. Both use backend prompt enhancement before submitting image jobs. `higgsfield-websites` chains with `higgsfield-generate` to embed bespoke hero images, video loops, and OG assets in a site.
 

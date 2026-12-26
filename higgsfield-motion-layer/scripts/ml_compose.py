@@ -80,6 +80,27 @@ RUNTIME_JS = r"""
       }
     }
   }
+  // Words that are too wide for their space are made smaller until they fit, so nothing is cut off. Only a line
+  // still too wide at 55% of its size is shortened with three dots, and the stills show that.
+  function fit() {
+    var list = document.querySelectorAll(".fit");
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i], full = parseFloat(el.getAttribute("data-size")), size = full;
+      // A figure that counts up is measured at the words it lands on, which are its widest.
+      var landing = el.getAttribute("data-final"), now = el.textContent;
+      if (landing !== null) { el.textContent = landing; }
+      el.style.fontSize = full + "px";
+      while (el.scrollWidth > el.clientWidth + 1 && size > full * 0.55) {
+        size = Math.max(full * 0.55, size - full * 0.03);
+        el.style.fontSize = size.toFixed(2) + "px";
+      }
+      if (landing !== null) { el.textContent = now; }
+    }
+  }
+  if (document.querySelectorAll) {
+    fit();
+    if (document.fonts && document.fonts.ready) { document.fonts.ready.then(fit); }
+  }
   window.addEventListener("hf-seek", function (e) { renderAt(e.detail.time); });
   window.__motionLayerRenderAt = renderAt;
   renderAt(0);
@@ -233,9 +254,9 @@ def _lower_third(page):
         f".nm{{font-size:{u(52)}px;font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}"
         f".rl{{font-size:{u(32)}px;font-weight:400;line-height:1.25;margin-top:{u(4)}px;opacity:0.86;white-space:nowrap;"
         f"overflow:hidden;text-overflow:ellipsis}}")
-    role = f'<div class="rl" id="rl">{esc(spec["role"])}</div>' if spec["role"] else ""
+    role = f'<div class="rl fit" data-size="{u(32)}" id="rl">{esc(spec["role"])}</div>' if spec["role"] else ""
     page.body.append(f'<div class="lt"><div class="bar" id="bar"></div><div class="pan" id="pan">'
-                     f'<div class="nm" id="nm">{esc(spec["name"])}</div>{role}</div></div>')
+                     f'<div class="nm fit" data-size="{u(52)}" id="nm">{esc(spec["name"])}</div>{role}</div></div>')
     clip = "clipl" if right else "clipr"
     shift = u(24) if right else -u(24)
     page.track("bar", "sy", 0.0, 0.3, 0.0, 1.0)
@@ -274,7 +295,7 @@ def _card(page, title, footer, example, wide=0.76, tall=None):
         f".tag{{background:{page.color('accent')};color:#111111;font-weight:700;letter-spacing:0.08em;"
         f"padding:{u(6)}px {u(12)}px;border-radius:{u(6)}px}}"
         f".plot{{position:absolute;left:{pad}px;top:{pad + title_h}px}}")
-    head = f'<div class="ct">{esc(title)}</div>' if title else ""
+    head = f'<div class="ct fit" data-size="{u(44)}">{esc(title)}</div>' if title else ""
     page.track("card", "o", 0.0, 0.35, 0.0, 1.0)
     page.track("card", "s", 0.0, 0.4, 0.96, 1.0)
     page.track("card", "o", page.end - OUT_S, page.end, 1.0, 0.0, "in")
@@ -424,6 +445,7 @@ def _stat(page):
         f"align-items:center;justify-content:center}}"
         f".sbox{{display:flex;flex-direction:column;align-items:center;text-align:center;max-width:100%;{panel}transform-origin:50% 50%}}"
         f".big{{font-size:{size}px;font-weight:700;line-height:1.05;font-variant-numeric:tabular-nums;white-space:nowrap;"
+        f"max-width:100%;overflow:hidden;text-overflow:ellipsis;"
         f"letter-spacing:-0.02em;color:{page.color('accent')}}}"
         f".lbl{{font-size:{u(44)}px;line-height:1.2;margin-top:{u(10)}px;text-wrap:balance;opacity:0}}"
         f".sfoot{{margin-top:{u(26)}px;font-size:{u(24)}px;line-height:1;min-height:{u(34)}px;display:flex;align-items:center}}"
@@ -431,7 +453,7 @@ def _stat(page):
         f".tag{{background:{page.color('accent')};color:#111111;font-weight:700;letter-spacing:0.08em;"
         f"padding:{u(6)}px {u(12)}px;border-radius:{u(6)}px;text-shadow:none}}")
     label = f'<div class="lbl" id="lbl">{esc(spec["label"])}</div>' if spec["label"] else ""
-    page.body.append(f'<div class="zone"><div class="sbox" id="card"><div class="big" id="big">{esc(spec["display"])}</div>'
+    page.body.append(f'<div class="zone"><div class="sbox" id="card"><div class="big fit" data-size="{size}" data-final="{esc(spec["display"])}" id="big">{esc(spec["display"])}</div>'
                      f'{label}<div class="sfoot">{tag}</div></div></div>')
     page.track("card", "o", 0.0, 0.35, 0.0, 1.0)
     page.track("card", "s", 0.0, 0.4, 0.94, 1.0)
