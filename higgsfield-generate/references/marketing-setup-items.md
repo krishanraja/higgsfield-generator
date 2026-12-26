@@ -1,5 +1,7 @@
 # Marketing Studio Hooks And Settings
 
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+
 Marketing Studio setup items are optional reusable context for `marketing_studio_video`.
 
 - **Hook** (`--hook_id`) sets the opening angle / ad hook. The hook prompt is prepended to the user prompt; it does not replace `--prompt`.

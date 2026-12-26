@@ -41,11 +41,11 @@ Before any other command:
 ## UX Rules
 
 1. Be concise. No raw IDs, no JSON dumps in chat. Return the media URL from the CLI unchanged for generated assets, or the text summary for Virality Predictor.
-2. No internal jargon. Don't narrate "calling higgsfield cost", "polling job".
+2. No internal jargon. Say the cost in credits in plain words; don't narrate the commands ("calling higgsfield cost", "polling job").
 3. Detect the user's language from the first message and reply in it. Technical args (`--aspect_ratio 16:9`) stay English.
 4. Don't batch-ask. Pick a sane default model and ask one thing at a time only if genuinely missing.
 5. Quote the cost before every paid job and tell the user the credits before spending (see "Before any paid job"). Prefer the quality default first; do not switch to a cheaper model unless the user asks.
-6. Submit paid jobs with `scripts/paid_job.py run`, which keeps the job id, waits and records. When you call the CLI directly, pass `--wait` so the command blocks until done and prints the result URL itself, and save the job id.
+6. Submit every paid job with `scripts/paid_job.py run`, which keeps the job id, waits and records. Never submit one with `higgsfield generate create` or `generate workflow` directly. Commands written in that form, here and in `references/`, show a model's settings: put what follows the model id, without `--wait`, after `--` in `paid_job.py quote`.
 7. Prompt-only or explanation-only requests return text without submitting a job.
 
 ## Before any paid job
@@ -126,12 +126,12 @@ If the user says "analyze this video", "score this ad", "evaluate the hook", or 
 
 2. **Pass media inputs straight to flags.** Media flags accept a local file path **or** a UUID. CLI auto-uploads paths and auto-detects job vs upload for UUIDs. No need to pre-upload. Each model declares accepted media roles or `*_references` params — see `references/media-inputs.md`.
 3. **Validate quickly.** If unsure of params, run `higgsfield model get <jst> --json` once and pass only what's needed. Validate the preferred model before falling back to an older one. Use schema defaults otherwise. The server returns `adjustments` for non-fatal coercions (e.g. `aspect_ratio=99:99` → closest match) and a structured error for invalid declared-param values. Show any adjustment to the user before spending.
-4. **Submit and wait in one shot.** `higgsfield generate create <jst> [--prompt "..."] [media flags] [param flags] --wait`. Blocks until terminal status and prints the result on stdout. Tunables: `--wait-timeout 20m` (default 10m), `--wait-interval 5s` (default 3s). Virality Predictor does not need a prompt; pass `--video`.
+4. **Quote, get a yes, then submit and wait.** `python3 "$SKILL_DIR/scripts/paid_job.py" quote --piece "<piece>" --model <jst> --job-type <type> --out quote.json -- [--prompt "..."] [media flags] [param flags]` spends nothing. Tell the user the credits and any changed setting. When they agree: `paid_job.py run --quote quote.json --approved-credits <credits> --ledger <record file>`. It submits, prints the job id, waits (`--wait-minutes`, default 30), prints the result URL and records the job. Virality Predictor does not need a prompt; pass `--video`.
 5. **Deliver.** For generated media and 3D assets, send the primary result URL plus a one-line summary (model, duration if video; GLB/asset URL for 3D). For Virality Predictor, deliver the scores, business interpretation, and the Open report link. Do not surface Virality Predictor `.glb`, `.bin`, or region-table internals in normal chat output.
 
-To inspect or rerun later, `higgsfield generate list --json` and `higgsfield generate get <id> --json` work for retrospection. `higgsfield generate wait <id>` is still available if you ever need to rejoin a job started without `--wait`.
+To inspect or rerun later, `higgsfield generate list --json` and `higgsfield generate get <id> --json` work for retrospection. To wait again for a job that has not finished, use `paid_job.py rejoin`; never submit it again.
 
-For workflow jobs, use `higgsfield generate workflow <workflow_name> ... --wait`. Cost syntax is `higgsfield generate cost workflow <workflow_name> ...`. See `references/workflows.md`.
+For workflow jobs, quote and run the same way with `--workflow` and the workflow name as `--model`. The script then calls `higgsfield generate cost workflow <workflow_name> ...` and `higgsfield generate workflow <workflow_name> ...`. See `references/workflows.md`.
 
 ## Media flags
 
@@ -149,7 +149,7 @@ Each flag accepts either a local file path (auto-uploaded) or a UUID (upload id 
 
 ## Common params
 
-Flags pass through to model schema. Use `higgsfield model get <jst>` to discover.
+Flags pass through to model schema. Use `higgsfield model get <jst>` to discover. Each line below shows a model's settings in the CLI's own form. Do not run one as written: quote and run it with `scripts/paid_job.py` (UX rule 6).
 
 ```bash
 higgsfield generate create gpt_image_2_6 --prompt "neon city at dusk" --aspect_ratio 16:9 --resolution 2k --wait

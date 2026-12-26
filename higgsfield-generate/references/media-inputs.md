@@ -1,5 +1,7 @@
 # Media Inputs
 
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+
 How to pass reference images, videos, audio, and videos for analysis. Mirrored from MCP server media-handling logic.
 
 The roles below were last checked against the command-line tool when upstream wrote them. On 26 Dec 2026 the tool was not installed or signed in here, so this copy's refresh added only the section "Models whose inputs are not recorded yet"; no existing row was re-read.

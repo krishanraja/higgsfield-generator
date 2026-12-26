@@ -47,6 +47,8 @@ MEDIA_FLAGS = {
     "end_image": "end_image", "video": "video", "video_references": "video",
     "audio": "audio", "audio_references": "audio",
 }
+# Settings that belong to this script, not to the request: it adds or replaces them.
+SCRIPT_FLAGS = frozenset({"wait", "json", "wait_timeout", "wait_interval"})
 PROMPT_MESSAGE = "This job needs a prompt. Pass the words with --prompt."
 
 
@@ -476,6 +478,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_quote(args: argparse.Namespace) -> int:
     flags = parse_flags(args.flags)
     check_names(args.piece, args.model)
+    own = sorted(name for name in flags if name in SCRIPT_FLAGS)
+    if own:
+        raise JobError(f"Leave out {', '.join('--' + name.replace('_', '-') for name in own)}. "
+                       "The script waits and reads the reply by itself. Nothing was quoted "
+                       "and nothing was spent.")
     problems = check_media(args.job_type, flags)
     if problems:
         for problem in problems:

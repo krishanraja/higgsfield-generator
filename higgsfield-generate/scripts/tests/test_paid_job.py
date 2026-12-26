@@ -203,6 +203,27 @@ class PaidJobTest(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.quote.exists())
 
+    def test_quote_refuses_the_settings_the_script_adds_by_itself(self):
+        for extra in (["--wait"], ["--json"], ["--wait-timeout", "20m"], ["--wait", "--json"]):
+            done = self.make_quote(REQUEST + extra)
+            self.assertEqual(done.returncode, 2, extra)
+            self.assertIn("Leave out --", done.stderr)
+            for name in (flag for flag in extra if flag.startswith("--")):
+                self.assertIn(name, done.stderr)
+            self.assertIn("nothing was spent.", done.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.quote.exists())
+
+    def test_every_reference_that_shows_a_generate_command_points_to_the_safeguards(self):
+        import re
+        shown = [path for path in sorted(GUIDE.parent.glob("*.md"))
+                 if re.search(r"higgsfield generate (create|workflow) ", path.read_text())
+                 and path.name not in ("paid-job-safeguards.md", "generation-record.md")]
+        self.assertTrue(shown)
+        for path in shown:
+            self.assertIn("Do not run one as written: quote and run it with "
+                          "`scripts/paid_job.py`", path.read_text(), path.name)
+
     def test_run_refuses_without_a_quote_or_without_agreed_credits(self):
         no_quote = self.run_cli("run", "--quote", str(self.quote), "--ledger", str(self.ledger))
         self.assertIn("Run the quote command first", no_quote.stderr)
