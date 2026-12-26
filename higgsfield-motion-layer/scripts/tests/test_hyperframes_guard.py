@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""The rules around the HyperFrames tool: the exact version, one command, no reporting, no keys passed on.
+
+Uses a stand-in for the tool, so it needs no HyperFrames, no browser and no internet.
+"""
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import helpers
+import ml_hyperframes as hf
+
+PAGE = ('<!doctype html><html><body><div data-composition-id="x" data-duration="1" data-width="320" '
+        'data-height="180"></div></body></html>')
+# Settings a session might hold. None of them may reach the tool. The values are made up.
+SECRETS = {"HEYGEN_API_KEY": "example-not-a-key", "HYPERFRAMES_API_KEY": "example-not-a-key",
+           "ELEVENLABS_API_KEY": "example-not-a-key", "OPENROUTER_API_KEY": "example-not-a-key",
+           "GEMINI_API_KEY": "example-not-a-key", "HIGGSFIELD_API_KEY": "example-not-a-key",
+           "GITHUB_TOKEN": "example-not-a-token", "HTTPS_PROXY": "http://proxy.example.invalid:1",
+           "HTTP_PROXY": "http://proxy.example.invalid:1", "NODE_OPTIONS": "--require ./example.js",
+           "HYPERFRAMES_NO_TELEMETRY": "0", "DO_NOT_TRACK": "0", "HYPERFRAMES_NO_UPDATE_CHECK": "0"}
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="motion-layer-guard-")
+        self.root = Path(self.temp.name)
+        self.project = self.root / "layer"
+        self.project.mkdir()
+        (self.project / "index.html").write_text(PAGE)
+        self.browser = helpers.fake_browser(self.root)
+        self.addCleanup(self.temp.cleanup)
+
+    def environ(self, **extra):
+        return {**helpers.clean_env(), **extra}
+
+    @unittest.skipUnless(helpers.have_ffmpeg(), "FFmpeg is not on this machine")
+    def test_the_tool_gets_one_command_and_no_secrets(self):
+        stub = helpers.make_stub(self.root / "hf")
+        (self.root / ".env").write_text("HEYGEN_API_KEY=example-not-a-key\n")
+        out = hf.render(self.project, self.root / "out" / "x.mov", "24", stub, str(self.browser),
+                        environ=self.environ(**SECRETS))
+        self.assertTrue(out.is_file())
+        call = helpers.stub_calls(stub)[0]
+        self.assertEqual(call["args"][0], "render")
+        self.assertEqual(call["args"][1], str(self.project.resolve()))
+        self.assertEqual(call["args"][2:], ["--format", "mov", "--output", str(out), "--fps", "24", "--workers", "1", "--quiet"])
+        env = call["env"]
+        for name in ("HYPERFRAMES_NO_TELEMETRY", "DO_NOT_TRACK", "HYPERFRAMES_NO_UPDATE_CHECK",
+                     "HYPERFRAMES_NO_AUTO_INSTALL", "HYPERFRAMES_SKIP_SKILLS"):
+            self.assertEqual(env[name], "1", name)        # forced on, even though the caller had set three of them to 0
+        for name in SECRETS:
+            if name not in hf.FORCED_ENV:
+                self.assertNotIn(name, env, name)
+        self.assertEqual(env["HYPERFRAMES_BROWSER_PATH"], str(self.browser))
+        # It starts in an empty folder of its own, and its home and settings point at a private folder that is then removed.
+        self.assertEqual(call["cwd_files"], [])
+        self.assertNotEqual(Path(call["cwd"]).resolve(), self.root.resolve())
+        for name in ("HOME", "HYPERFRAMES_CONFIG_DIR", "HYPERFRAMES_CACHE_DIR"):
+            self.assertTrue(env[name].startswith(str(Path(call["cwd"]).parent)), name)
+        self.assertFalse(Path(call["cwd"]).exists())
+
+    def test_only_render_can_be_built(self):
+        command = hf.render_command("hyperframes", "layer", "x.mov", "24")
+        self.assertEqual(command[1], "render")
+        self.assertFalse(set(command) & set(hf.REFUSED_VERBS))
+        for flag in ("--docker", "--background", "--skill", "--batch"):
+            self.assertNotIn(flag, command)
+        with self.assertRaises(hf.RenderError):
+            hf.render_command("hyperframes", "layer", "x.mp4", "24", fmt="mp4")
+        # No script in this skill names another HyperFrames command to run.
+        for script in helpers.SCRIPTS.glob("*.py"):
+            text = script.read_text()
+            for verb in hf.REFUSED_VERBS:
+                self.assertIsNone(re.search(rf"hyperframes[\"', ]+{verb}\b", text), f"{script.name} mentions {verb}")
+            self.assertNotIn("npx", text, script.name)
+        self.assertEqual(sum(s.read_text().count("ALLOWED_VERB,") for s in helpers.SCRIPTS.glob("*.py")), 1)
+
+    def test_only_the_pinned_version_runs(self):
+        with self.assertRaises(hf.RenderError) as caught:
+            hf.render(self.project, self.root / "x.mov", "24", self.root / "nothing-here", str(self.browser))
+        self.assertIn("is not installed", str(caught.exception))
+        self.assertIn("motion_layer.py install --to", str(caught.exception))
+        other = helpers.make_stub(self.root / "other", version="0.10.76")
+        with self.assertRaises(hf.RenderError) as caught:
+            hf.render(self.project, self.root / "x.mov", "24", other, str(self.browser))
+        self.assertIn("is version 0.10.76, and this skill is pinned to 0.10.75", str(caught.exception))
+        self.assertEqual(helpers.stub_calls(other), [])
+
+    def test_the_pin_files_name_one_exact_version(self):
+        package = json.loads((hf.PIN_DIR / "package.json").read_text())
+        self.assertEqual(package["dependencies"], {"hyperframes": hf.PIN_VERSION})
+        self.assertRegex(hf.PIN_VERSION, r"^\d+\.\d+\.\d+$")
+        lock = json.loads((hf.PIN_DIR / "package-lock.json").read_text())
+        entry = lock["packages"]["node_modules/hyperframes"]
+        self.assertEqual(entry["version"], hf.PIN_VERSION)
+        self.assertTrue(entry["integrity"].startswith("sha512-"))
+        for name, item in lock["packages"].items():
+            if name:
+                self.assertTrue(item["resolved"].startswith("https://registry.npmjs.org/"), name)
+                self.assertTrue(item.get("integrity"), name)
+        self.assertIn("ignore-scripts=true", (hf.PIN_DIR / ".npmrc").read_text())
+        self.assertFalse((hf.PIN_DIR / "node_modules").exists(), "the tool itself is never committed")
+
+    def test_no_browser_means_no_render_and_no_download(self):
+        stub = helpers.make_stub(self.root / "hf")
+        real = hf.find_browser
+        hf.find_browser = lambda explicit=None, environ=None: None
+        try:
+            with self.assertRaises(hf.RenderError) as caught:
+                hf.render(self.project, self.root / "x.mov", "24", stub)
+        finally:
+            hf.find_browser = real
+        self.assertIn("never lets HyperFrames download a browser", str(caught.exception))
+        self.assertEqual(helpers.stub_calls(stub), [])
+        self.assertIsNone(hf.find_browser(str(self.root / "no-such-browser")))
+        self.assertEqual(hf.find_browser(environ={hf.BROWSER_ENV: str(self.browser)}), str(self.browser))
+
+    @unittest.skipUnless(helpers.have_ffmpeg(), "FFmpeg is not on this machine")
+    def test_a_failed_render_says_why(self):
+        stub = helpers.make_stub(self.root / "hf", mode="fail")
+        with self.assertRaises(hf.RenderError) as caught:
+            hf.render(self.project, self.root / "x.mov", "24", stub, str(self.browser))
+        self.assertIn("exit code 3", str(caught.exception))
+        self.assertIn("told to fail", str(caught.exception))
+        with self.assertRaises(hf.RenderError) as caught:
+            hf.render(self.root / "no-layer", self.root / "x.mov", "24", stub, str(self.browser))
+        self.assertIn("has no index.html", str(caught.exception))
+
+    def test_install_refuses_the_skill_folder_and_uses_the_lock_file(self):
+        with self.assertRaises(hf.RenderError) as caught:
+            hf.install(helpers.SKILL / "hyperframes-pin" / "here")
+        self.assertIn("inside the skill's own folder", str(caught.exception))
+        # A stand-in for npm writes down how it was called and puts the pinned package in place.
+        npm = self.root / "npm"
+        npm.write_text("#!" + __import__("sys").executable + "\n"
+                       "import json, os, sys\nfrom pathlib import Path\n"
+                       "Path('npm-call.json').write_text(json.dumps({'args': sys.argv[1:], 'files': sorted(os.listdir('.')),"
+                       " 'telemetry': os.environ.get('HYPERFRAMES_NO_TELEMETRY')}))\n"
+                       "p = Path('node_modules/hyperframes'); p.mkdir(parents=True); b = Path('node_modules/.bin'); b.mkdir()\n"
+                       f"(p / 'package.json').write_text(json.dumps({{'version': '{hf.PIN_VERSION}'}}))\n"
+                       "(b / 'hyperframes').write_text(''); (b / 'hyperframes.cmd').write_text('')\n")
+        npm.chmod(0o755)
+        target = hf.install(self.root / "install", npm=str(npm))
+        call = json.loads((target / "npm-call.json").read_text())
+        self.assertEqual(call["args"], ["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        self.assertEqual(call["files"], [".npmrc", "package-lock.json", "package.json"])
+        self.assertEqual(call["telemetry"], "1")
+        self.assertEqual((target / "package-lock.json").read_bytes(), (hf.PIN_DIR / "package-lock.json").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

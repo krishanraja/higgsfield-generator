@@ -1,0 +1,12 @@
+{
+  "name": "higgsfield-motion-layer-hyperframes-pin",
+  "private": true,
+  "description": "The exact HyperFrames version the higgsfield-motion-layer skill renders with. Install it outside the skill folder with scripts/motion_layer.py install.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "hyperframes": "0.10.75"
+  }
+}
