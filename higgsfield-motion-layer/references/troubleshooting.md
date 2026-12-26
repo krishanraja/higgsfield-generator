@@ -23,6 +23,8 @@ Every failure ends with one message that names what stopped and what to do. This
 | "No browser was found" | Install Chrome or Chromium, or point `MOTION_LAYER_BROWSER` at one. The tool is never left to download a browser. |
 | "Node.js is version ... needs 22.19 or newer" | Install a newer Node.js. |
 | "HyperFrames could not render ..." followed by the tool's own words | Read the lines that follow. A message about fonts on Linux means the machine has none: install a font package or give a font file. A message about the browser failing to start in a container usually means the container blocks the browser's sandbox; use a headless shell built for that container. |
+| "The network could not be switched off for the render on this machine" | `--network off` was asked for and the machine cannot do it. Render on a Linux machine that allows it, or use `--network auto` and accept that the other rules are what holds. |
+| "If the browser cannot start that way on this machine, pass --network on" | The render failed inside the network sandbox. Read the tool's own words first: the cause is usually something else, such as a missing font. Only when the browser itself could not start, run the step again with `--network on`. |
 | "took longer than ... seconds and was stopped" | Pass a larger `--timeout`. A long map on a slow machine can need it. |
 | "is empty: every frame is fully clear" | The page drew nothing. Open `work/layers/<id>/index.html` in a browser to see why. This points at a fault in the skill, not in the plan. |
 

@@ -85,6 +85,8 @@ class Shape(unittest.TestCase):
         self.assertNotRegex(text.replace(ml_hyperframes.PIN_VERSION, ""), r"\b0\.\d+\.\d+\b")
         for name in ml_hyperframes.FORCED_ENV:
             self.assertIn(name, text)
+        for mode in ml_hyperframes.NETWORK_MODES:
+            self.assertIn(f"| `{mode}` |", text)
         for verb in ("publish", "share", "cloud", "auto", "login"):
             self.assertIn(f"`{verb}`", text)
         self.assertIn("199c12c", text)

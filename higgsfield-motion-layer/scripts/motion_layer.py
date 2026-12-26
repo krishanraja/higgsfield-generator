@@ -5,7 +5,7 @@
     motion_layer.py install --to DIR
     motion_layer.py check   --plan PLAN [--video VIDEO] [--assembly RECEIPT]
     motion_layer.py build   --plan PLAN --work DIR [--video VIDEO] [--assembly RECEIPT]
-    motion_layer.py render  --work DIR [--hyperframes DIR] [--browser FILE] [--format mov|webm]
+    motion_layer.py render  --work DIR [--hyperframes DIR] [--browser FILE] [--format mov|webm] [--network auto|off|on]
     motion_layer.py stills  --work DIR --video VIDEO
     motion_layer.py overlay --work DIR --video VIDEO --out FILE [--force]
     motion_layer.py run     --plan PLAN --video VIDEO --out FILE [--work DIR] [--assembly RECEIPT] [--stills]
@@ -114,28 +114,39 @@ def _rendered_files(work, manifest):
     return files
 
 
+def _stamp(entry, manifest):
+    """What a rendered layer was made from. A layer is rendered again only when one of these changes."""
+    return {"page_sha256": entry["page_sha256"], "fps": manifest["fps"], "hyperframes": ml_hyperframes.PIN_VERSION}
+
+
+def _read_stamp(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def cmd_render(args):
     work, manifest = Path(args.work), _manifest(args.work)
     for entry in manifest["layers"]:
         out = _layer_file(work, entry, args.format)
         stamp = out.with_name(out.name + ".json")
-        if out.is_file() and stamp.is_file() and not args.again:
-            try:
-                same = json.loads(stamp.read_text()) == {"page_sha256": entry["page_sha256"], "fps": manifest["fps"],
-                                                         "hyperframes": ml_hyperframes.PIN_VERSION}
-            except ValueError:
-                same = False
-            if same:
-                say(f"  {entry['id']}: already rendered from the same page, kept")
-                continue
+        made = _read_stamp(stamp)
+        fresh = out.is_file() and {k: made.get(k) for k in _stamp(entry, manifest)} == _stamp(entry, manifest)
+        # A layer rendered with the network on is not good enough for a run that insists the network is off.
+        if fresh and not args.again and not (args.network == "off" and not made.get("network_off")):
+            say(f"  {entry['id']}: already rendered from the same page, kept")
+            continue
         for other in ml_hyperframes.FORMATS:
             _layer_file(work, entry, other).unlink(missing_ok=True)
+            Path(str(_layer_file(work, entry, other)) + ".json").unlink(missing_ok=True)
+        report = {}
         ml_hyperframes.render(work / Path(entry["page"]).parent, out, manifest["fps"], args.hyperframes, args.browser,
-                              args.format, args.timeout)
+                              args.format, args.timeout, network=args.network, report=report)
         ml_overlay.check_layer(out, entry, manifest)
-        stamp.write_text(json.dumps({"page_sha256": entry["page_sha256"], "fps": manifest["fps"],
-                                     "hyperframes": ml_hyperframes.PIN_VERSION}) + "\n")
-        say(f"  {entry['id']}: rendered, {entry['frames']} frames, transparent")
+        stamp.write_text(json.dumps({**_stamp(entry, manifest), "network_off": bool(report.get("network_off"))}) + "\n")
+        say(f"  {entry['id']}: rendered, {entry['frames']} frames, transparent, "
+            f"network {'switched off' if report.get('network_off') else 'not switched off'}")
     say(f"RENDERED: {work / 'rendered'}")
     return 0
 
@@ -156,6 +167,9 @@ def cmd_overlay(args):
     work, manifest = Path(args.work), _manifest(args.work)
     receipt = ml_overlay.overlay(args.video, manifest, _rendered_files(work, manifest), args.out, args.force, args.crf)
     receipt["hyperframes"] = ml_hyperframes.PIN_VERSION
+    for layer in receipt["layers"]:
+        made = _read_stamp(str(work / "rendered" / layer["file"]) + ".json")
+        layer["rendered_with_network_off"] = bool(made.get("network_off"))
     # The record of which generations made this piece follows it to the new file, so the piece can still be counted.
     record, carried = Path(str(args.video) + ".generations.jsonl"), Path(str(args.out) + ".generations.jsonl")
     receipt["generation_record"] = ""
@@ -217,6 +231,8 @@ def cmd_doctor(args):
     browser = ml_hyperframes.find_browser(args.browser)
     say(f"  browser: {browser or 'MISSING. Set ' + ml_hyperframes.BROWSER_ENV + ' to Chrome or Chrome Headless Shell.'}")
     ok = ok and bool(browser)
+    say("  network: " + ("can be switched off for the render" if ml_hyperframes.network_off_prefix() else
+                         "cannot be switched off on this machine; the other rules still hold"))
     say("This machine can render and overlay layers." if ok else
         "This machine cannot render layers yet. \"check\" and \"build\" still work without HyperFrames.")
     return 0 if ok else 1
@@ -255,6 +271,9 @@ def main(argv=None):
                        help="mov is ProRes 4444 and the default; webm is smaller and slower to make.")
         p.add_argument("--timeout", type=int, default=900, help="Seconds allowed for each layer.")
         p.add_argument("--again", action="store_true", help="Render every layer again, even one that has not changed.")
+        p.add_argument("--network", choices=ml_hyperframes.NETWORK_MODES, default="auto",
+                       help="auto switches the network off for the render where the machine allows it; off insists "
+                            "on it and stops when it cannot; on never does.")
     for p in (over, run):
         p.add_argument("--out", required=True, help="The new video file. The input video is never changed.")
         p.add_argument("--force", action="store_true", help="Replace the output file if it exists.")

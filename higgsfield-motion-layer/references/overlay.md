@@ -26,7 +26,7 @@ Writes one page for each layer under `work/layers/<id>/` and the list of them to
 python3 "$SKILL_DIR/scripts/motion_layer.py" render --work work
 ```
 
-Renders each page to `work/rendered/<id>.mov` with the pinned HyperFrames and checks each result. A layer whose page has not changed since its last render is kept, so changing one layer in the plan renders one layer. Add `--again` to render everything.
+Renders each page to `work/rendered/<id>.mov` with the pinned HyperFrames and checks each result. Each line it prints ends by saying whether the network was switched off for that render; `hyperframes.md` explains the `--network` setting. A layer whose page has not changed since its last render is kept, so changing one layer in the plan renders one layer. Add `--again` to render everything.
 
 A layer takes roughly as long to render as it lasts on screen, and often less. A map takes the longest.
 

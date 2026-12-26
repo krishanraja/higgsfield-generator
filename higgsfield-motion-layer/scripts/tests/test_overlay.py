@@ -52,9 +52,27 @@ class Overlay(unittest.TestCase):
         expected = set(range(24 + 1, 72 - 1)) | set(range(84 + 1, 120 - 1)) | set(range(120 + 1, 132 - 1))
         self.assertEqual(changed, expected)
 
-    def changed_frames(self):
+    def test_placement_is_exact_at_a_frame_rate_that_is_not_a_whole_number(self):
+        for rate in ("30000/1001", "24000/1001", "25", "60"):
+            folder = Path(tempfile.mkdtemp(dir=self.root))
+            base = helpers.make_base(folder / "base.mp4", seconds=5, fps=rate)
+            plan = folder / "plan.json"
+            plan.write_text(json.dumps({"layers": [
+                {"id": "a", "kind": "title", "at": 0.0, "duration": 1.0, "text": "Example title"},
+                {"id": "b", "kind": "title", "at": 1.7, "duration": 1.3, "text": "Example title"},
+                {"id": "c", "kind": "transition", "at": 3.9, "duration": 0.4}]}))
+            helpers.cli("run", "--plan", plan, "--video", base, "--out", folder / "out.mp4", "--hyperframes",
+                        helpers.make_stub(folder / "hf"), "--browser", self.browser)
+            manifest = json.loads((folder / "out.layers-work" / "build.json").read_text())
+            expected = set()
+            for layer in manifest["layers"]:
+                expected |= set(range(layer["start_frame"] + 1, layer["start_frame"] + layer["frames"] - 1))
+            self.assertEqual(self.changed_frames(base, folder / "out.mp4"), expected, rate)
+            self.assertEqual(len(helpers.frame_hashes(base)), len(helpers.frame_hashes(folder / "out.mp4")), rate)
+
+    def changed_frames(self, base=None, out=None):
         """The frames whose picture differs from the original by more than encoding noise."""
-        out = helpers.run("ffmpeg", "-v", "error", "-i", self.base, "-i", self.out, "-filter_complex",
+        out = helpers.run("ffmpeg", "-v", "error", "-i", base or self.base, "-i", out or self.out, "-filter_complex",
                           "[0:v][1:v]psnr=stats_file=-", "-f", "null", "-").stdout
         changed = set()
         for line in out.splitlines():

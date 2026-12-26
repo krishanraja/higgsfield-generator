@@ -104,6 +104,11 @@ class RealRender(unittest.TestCase):
         ml_hyperframes.render(self.work / "layers" / "figure", again, "24")
         self.assertEqual(helpers.frame_hashes(self.work / "rendered" / "figure.mov"), helpers.frame_hashes(again))
 
+    def test_the_render_ran_with_the_network_off_where_that_is_possible(self):
+        receipt = json.loads(Path(str(self.out) + ".layers.json").read_text())
+        possible = bool(ml_hyperframes.network_off_prefix())
+        self.assertEqual([layer["rendered_with_network_off"] for layer in receipt["layers"]], [possible] * 3)
+
     def test_the_video_keeps_its_sound_and_length(self):
         self.assertEqual(helpers.audio_hash(self.base), helpers.audio_hash(self.out))
         self.assertEqual(ml_overlay.probe(self.out)["frames"], ml_overlay.probe(self.base)["frames"])

@@ -53,7 +53,7 @@ Read `references/layer-plan.md` for the plan format and how timing works, and `r
 3. **Check, then show the list to the user.** `check` prints one line for every word and figure. The user confirms those lines before anything is rendered.
 4. **Stills before the video.** After `render`, make the stills and show them. The look is the user's to approve. Overlay only after a yes.
 5. **Never write over the video you were given.** `overlay` writes a new file and refuses to replace an existing one unless told to.
-6. **Only this skill's script starts HyperFrames, and only to render.** Never call its publish, share, cloud, auto, sign-in or any other command, and never give it a key. `references/hyperframes.md` lists what is refused and why.
+6. **Only this skill's script starts HyperFrames, and only to render.** Never call its publish, share, cloud, auto, sign-in or any other command, and never give it a key. The script switches usage reports off and, where the machine allows it, switches the network off for the render. `references/hyperframes.md` lists what is refused and why.
 7. **Fonts are local.** Use `sans-serif`, `serif` or `monospace`, or give a font file. A font named any other way would be fetched from the internet, so the plan check refuses it.
 
 ## With a faceless video

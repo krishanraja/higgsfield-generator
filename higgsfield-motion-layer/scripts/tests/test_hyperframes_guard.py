@@ -44,7 +44,7 @@ class Guard(unittest.TestCase):
                         environ=self.environ(**SECRETS))
         self.assertTrue(out.is_file())
         call = helpers.stub_calls(stub)[0]
-        self.assertEqual(call["args"][0], "render")
+        self.assertEqual(call["args"][0], "render")       # whatever is put in front to switch the network off, the tool itself is given "render" first
         self.assertEqual(call["args"][1], str(self.project.resolve()))
         self.assertEqual(call["args"][2:], ["--format", "mov", "--output", str(out), "--fps", "24", "--workers", "1", "--quiet"])
         env = call["env"]
@@ -61,6 +61,40 @@ class Guard(unittest.TestCase):
         for name in ("HOME", "HYPERFRAMES_CONFIG_DIR", "HYPERFRAMES_CACHE_DIR"):
             self.assertTrue(env[name].startswith(str(Path(call["cwd"]).parent)), name)
         self.assertFalse(Path(call["cwd"]).exists())
+
+    @unittest.skipUnless(helpers.have_ffmpeg(), "FFmpeg is not on this machine")
+    def test_the_network_is_switched_off_where_the_machine_allows_it(self):
+        stub = helpers.make_stub(self.root / "hf")
+        report = {}
+        hf.render(self.project, self.root / "on.mov", "24", stub, str(self.browser), network="on", report=report)
+        self.assertEqual(report, {"network_off": False})
+        with self.assertRaises(hf.RenderError):
+            hf.render(self.project, self.root / "x.mov", "24", stub, str(self.browser), network="sometimes")
+        if not hf.network_off_prefix():
+            with self.assertRaises(hf.RenderError) as caught:
+                hf.render(self.project, self.root / "off.mov", "24", stub, str(self.browser), network="off")
+            self.assertIn("could not be switched off", str(caught.exception))
+            self.skipTest("this machine does not let an ordinary user make a network sandbox")
+        for mode in ("auto", "off"):
+            report = {}
+            hf.render(self.project, self.root / f"{mode}.mov", "24", stub, str(self.browser), network=mode, report=report)
+            self.assertEqual(report, {"network_off": True})
+            # Inside the sandbox the tool sees one network device: the machine talking to itself.
+            self.assertEqual(helpers.stub_calls(stub)[-1]["network_devices"], ["lo"], mode)
+            self.assertTrue((self.root / f"{mode}.mov").is_file())
+        self.assertNotEqual(helpers.stub_calls(stub)[0]["network_devices"], ["lo"])
+
+    def test_the_sandbox_helper_refuses_a_place_that_is_not_empty(self):
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, str(hf.NETOFF), sys.executable, "-c", "print('ran')"],
+                                capture_output=True, text=True)
+        import socket
+        if [name for _, name in socket.if_nameindex()] == ["lo"]:
+            self.skipTest("this machine has no network device of its own, so the refusal cannot be shown")
+        self.assertEqual(result.returncode, 97)
+        self.assertIn("not an empty network sandbox", result.stderr)
+        self.assertNotIn("ran", result.stdout)
 
     def test_only_render_can_be_built(self):
         command = hf.render_command("hyperframes", "layer", "x.mov", "24")

@@ -15,11 +15,24 @@ HyperFrames can do much more than that. It can upload a project to HeyGen, publi
 | No keys passed on | The tool is given a short list of harmless settings (the program path, the temporary folder, language, time zone, font settings and the FFmpeg paths) and nothing else. A key, token or proxy setting in the session does not reach it. |
 | No settings file picked up | The tool reads a `.env` file from the folder it starts in. It is started in a new, empty folder. Its home, settings and cache folders point at a private temporary folder that is removed afterwards, so it finds no saved sign-in and leaves nothing behind. |
 | No browser download | The tool is told which browser to use and is never left to fetch one. With no browser on the machine, rendering stops with a message. |
+| The network switched off | On Linux, where the system allows it, the tool is started inside an empty network sandbox (`unshare -rn`). The only network device there is the one a machine uses to talk to itself, which the tool and the browser need. Nothing inside can reach another machine. The render step says for each layer whether the network was switched off, and the receipt records it. |
 | Nothing fetched by a page | Every layer page is written by this skill and holds no link to anywhere: no font service, no script library, no picture. A font is a file you supply or one already on the machine. |
 
 **Never run these HyperFrames commands, here or by hand:** `publish`, `share`, `cloud`, `auto`, `login` or any other sign-in, `upgrade`, `add`, `init`, `capture`, `reverse`, `tts`, `transcribe`, `preview`, `studio`, `lambda`, `cloudrun`. Several of them upload files to HeyGen or to another company, and `auto` uploads the video's sound. Never give HyperFrames a HeyGen key or any other key.
 
-One honest limit: these rules remove every reason the tool has to reach the internet during a render, and they stop it reading a key. They are not a firewall. On a machine where no network access must be possible at all, run the render step inside a sandbox with the network switched off; rendering needs none.
+### The network setting
+
+`render` and `run` take `--network`:
+
+| Value | What it does |
+|---|---|
+| `auto` | Switches the network off for the render where the machine allows it, and renders without that where it does not. This is the default. |
+| `off` | Insists. Where the network cannot be switched off, rendering stops with a message. Use this when a render must be provably unable to reach the internet. |
+| `on` | Never uses the sandbox. Use it only when the browser cannot start inside the sandbox on a particular machine. |
+
+The sandbox needs Linux, the `unshare` program, and a system that lets an ordinary user make a network sandbox. macOS and Windows do not have it, and some Linux systems forbid it. `doctor` says which case a machine is in.
+
+One honest limit: where the network cannot be switched off, the other rules remove every reason the tool has to reach the internet and stop it reading a key, but they are not a firewall. A real render was run with the network switched off and it succeeded, which shows that rendering needs no internet.
 
 ## Installing the pinned version
 

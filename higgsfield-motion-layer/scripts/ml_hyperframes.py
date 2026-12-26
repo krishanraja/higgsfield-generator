@@ -12,7 +12,8 @@ rules that keep that job local and repeatable:
   - the tool gets a short list of harmless settings from the caller and
     nothing else, so no key or token in the session can reach it;
   - it starts in an empty folder, so it cannot pick up a settings file;
-  - it uses a browser already on the machine and never downloads one.
+  - it uses a browser already on the machine and never downloads one;
+  - where the machine allows it, it runs with the network switched off.
 
 No HyperFrames code is copied here. The tool is installed unchanged from npm.
 """
@@ -21,6 +22,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -48,6 +50,12 @@ FORMATS = {"mov": ".mov", "webm": ".webm"}
 HEADLESS_SHELLS = "/opt/pw-browsers/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"
 COMMON_BROWSERS = ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium",
                    "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+NETOFF = Path(__file__).resolve().parent / "ml_netoff.py"
+# "auto" switches the network off for the render wherever the machine allows it. "off" insists on it. "on" never does.
+NETWORK_MODES = ("auto", "off", "on")
+_network_probe = {}
 
 
 class RenderError(RuntimeError):
@@ -155,6 +163,26 @@ def render_command(program, project, out_file, fps, fmt="mov", workers=1):
     return command
 
 
+def network_off_prefix():
+    """The words to put before a command so it runs with no network but the machine talking to itself.
+
+    Returns an empty list where that is not possible: not Linux, no `unshare`, or a system that does not let an
+    ordinary user make a network sandbox.
+    """
+    if "prefix" not in _network_probe:
+        prefix = []
+        tool = shutil.which("unshare") if sys.platform.startswith("linux") else None
+        if tool:
+            candidate = [tool, "-rn", sys.executable, str(NETOFF)]
+            try:
+                works = subprocess.run(candidate, capture_output=True, timeout=20).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                works = False
+            prefix = candidate if works else []
+        _network_probe["prefix"] = prefix
+    return list(_network_probe["prefix"])
+
+
 def _kill_tree(proc):
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
@@ -166,8 +194,15 @@ def _kill_tree(proc):
     proc.communicate()
 
 
-def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", timeout=900, environ=None, workers=1):
-    """Render one layer folder to a transparent video file with the pinned tool. Raises RenderError on any failure."""
+def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", timeout=900, environ=None, workers=1,
+           network="auto", report=None):
+    """Render one layer folder to a transparent video file with the pinned tool. Raises RenderError on any failure.
+
+    network is "auto", "off" or "on" (see NETWORK_MODES). When report is a dict, report["network_off"] says
+    whether the render ran with the network switched off.
+    """
+    if network not in NETWORK_MODES:
+        raise RenderError(f"The network setting {network!r} is not one of: {', '.join(NETWORK_MODES)}.")
     install_dir = Path(install_dir) if install_dir else default_install_dir(environ)
     program = binary(install_dir)
     if _runs_on_node(program):
@@ -189,7 +224,16 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
     with tempfile.TemporaryDirectory(prefix="motion-layer-hf-") as private:
         start_dir = Path(private) / "start"      # an empty folder: no .env file here for the tool to load
         start_dir.mkdir()
-        command = render_command(program, project, out_file, fps, fmt, workers)
+        prefix = [] if network == "on" else network_off_prefix()
+        if network == "off" and not prefix:
+            raise RenderError("The network could not be switched off for the render on this machine. That needs Linux "
+                              "with `unshare` and permission to make a network sandbox. Pass --network auto to render "
+                              "without it; the other rules still hold.")
+        if report is not None:
+            report["network_off"] = bool(prefix)
+        hint = (" The render ran with the network switched off. If the browser cannot start that way on this "
+                "machine, pass --network on.") if prefix else ""
+        command = prefix + render_command(program, project, out_file, fps, fmt, workers)
         group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                  else {"start_new_session": True})
         try:
@@ -205,7 +249,8 @@ def render(project, out_file, fps, install_dir=None, browser=None, fmt="mov", ti
             raise RenderError(f"HyperFrames took longer than {timeout} seconds on {project.name} and was stopped.") from None
         if proc.returncode:
             tail = "\n".join((err or out or "").strip().splitlines()[-10:])
-            raise RenderError(f"HyperFrames could not render {project.name} (exit code {proc.returncode}):\n{tail}")
+            raise RenderError(f"HyperFrames could not render {project.name} (exit code {proc.returncode}):\n{tail}"
+                              f"{chr(10) + hint.strip() if hint else ''}")
     if not out_file.is_file() or out_file.stat().st_size == 0:
         raise RenderError(f"HyperFrames finished and wrote no file at {out_file}.")
     return out_file

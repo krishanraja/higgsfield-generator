@@ -28,8 +28,10 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
 with open(here / "calls.jsonl", "a") as log:
+    import socket
     log.write(json.dumps({"args": args, "env": dict(os.environ), "cwd": os.getcwd(),
-                          "cwd_files": sorted(os.listdir("."))}) + "\n")
+                          "cwd_files": sorted(os.listdir(".")),
+                          "network_devices": [name for _, name in socket.if_nameindex()]}) + "\n")
 mode = (here / "mode.txt").read_text().strip() if (here / "mode.txt").exists() else "good"
 if mode == "fail":
     sys.stderr.write("stand-in: the render was told to fail\n"); sys.exit(3)
