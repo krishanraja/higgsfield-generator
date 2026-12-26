@@ -51,8 +51,8 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
 '''
 
 
-def run(*args, **kwargs):
-    return subprocess.run([str(a) for a in args], check=True, capture_output=True, text=True, **kwargs)
+def run(*args, text=True, **kwargs):
+    return subprocess.run([str(a) for a in args], check=True, capture_output=True, text=text, **kwargs)
 
 
 def cli(*args, env=None, check=True):

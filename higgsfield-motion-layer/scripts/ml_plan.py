@@ -309,8 +309,9 @@ def _map(layer, where, base_dir):
             isinstance(v, (int, float)) and not isinstance(v, bool) for v in bounds),
             f"{where}: \"bounds\" must be four numbers: west, south, east, north.")
         west, south, east, north = bounds
-        _need(-180 <= west < east <= 180 and -90 <= south < north <= 90,
-              f"{where}: \"bounds\" must run west to east within -180 to 180 and south to north within -90 to 90.")
+        _need(-180 <= west < east <= 190 and -90 <= south < north <= 90,
+              f"{where}: \"bounds\" must run west to east within -180 to 190 and south to north within -90 to 90. "
+              f"East may pass 180 by up to ten degrees, to show the far east of Russia in one piece.")
     highlight = layer.get("highlight", [])
     _need(isinstance(highlight, list) and len(highlight) <= 20,
           f"{where}: \"highlight\" must be a list of at most 20 region names.")

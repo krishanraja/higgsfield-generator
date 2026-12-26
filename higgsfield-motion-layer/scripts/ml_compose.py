@@ -298,8 +298,9 @@ def _bar_chart(page):
     fs = min(u(34), round(row * 0.42, 2))
     page.css.append(
         f".row{{position:absolute;left:0;width:{cw}px;height:{row}px}}"
-        f".lab{{position:absolute;left:0;top:0;width:{label_w}px;height:{row}px;line-height:{row}px;font-size:{fs}px;"
-        f"white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}"
+        f".lab{{position:absolute;left:0;top:0;width:{label_w}px;height:{row}px;font-size:{fs}px;display:flex;"
+        f"align-items:center}}"
+        f".lab span{{line-height:1.12;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}}"
         f".bar{{position:absolute;left:{label_w + gap}px;top:{(row - thick) / 2}px;height:{thick}px;border-radius:{u(6)}px;"
         f"transform-origin:0 50%}}"
         f".val{{position:absolute;top:0;height:{row}px;line-height:{row}px;font-size:{fs}px;font-weight:700;"
@@ -322,7 +323,7 @@ def _bar_chart(page):
             page.track(vid, "o", t1 - 0.3, t1, 0.0, 1.0)
         landed = max(landed, t1)
         rows.append(
-            f'<div class="row" style="top:{round(top_off + i * row, 2)}px"><div class="lab">{esc(bar["label"])}</div>'
+            f'<div class="row" style="top:{round(top_off + i * row, 2)}px"><div class="lab"><span>{esc(bar["label"])}</span></div>'
             f'<div class="bar" id="{bid}" style="width:{width}px;background:{color}"></div>'
             f'<div class="val" id="{vid}" style="left:{round(label_w + gap + width + u(14), 2)}px">{esc(bar["display"])}</div></div>')
     page.body.append(f'<div class="card" id="card">{head}<div class="plot" style="width:{cw}px;height:{ch}px">'

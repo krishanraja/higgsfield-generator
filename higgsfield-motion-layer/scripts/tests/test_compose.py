@@ -175,6 +175,30 @@ class Maps(unittest.TestCase):
         self.assertIn("Example stop two", doc)
         self.assertEqual(doc.count('class="dot"'), 2)
 
+    def test_a_shape_that_crosses_180_degrees_is_drawn_whole(self):
+        # An example island that straddles the line: its east half is stored at -179, as outline files do.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "example.geojson"
+            ring = [[178, 0], [-179, 0], [-179, 2], [178, 2], [178, 0]]
+            path.write_text(json.dumps({"type": "Feature", "properties": {"name": "Example Island"},
+                                        "geometry": {"type": "Polygon", "coordinates": [ring]}}))
+            regions = ml_geo.load_regions(str(path))
+            self.assertEqual([p[0] for p in regions[0][1][0][0]], [178, 181, 181, 178, 178])
+            for bounds, left, right in (((170.0, -5.0, 185.0, 7.0), 178, 181), ((-185.0, -5.0, -170.0, 7.0), -182, -179)):
+                proj = ml_geo.Projection(bounds, 1500, 1200)
+                paths = dict(ml_geo.region_paths(regions, proj))["Example Island"]
+                xs = sorted({float(pair.split(",")[0]) for pair in re.findall(r"[-0-9.]+,[-0-9.]+", paths)})
+                want = sorted({round(proj.point(left, 0)[0], 1), round(proj.point(right, 0)[0], 1)})
+                self.assertTrue(set(want) <= set(xs), f"{want} not in {xs}")
+                self.assertLess(max(want) - min(want), 400)       # three degrees wide, never a streak across the map
+        built_in = dict(ml_geo.load_regions("builtin:countries-110m"))
+        for name, polygons in built_in.items():
+            for polygon in polygons:
+                for ring in polygon:
+                    jumps = [1 for a, b in zip(ring, ring[1:]) if abs(a[0] - b[0]) > 180]
+                    self.assertTrue(not jumps or name == "Antarctica", name)
+        self.assertGreater(ml_geo._bbox(built_in["Russia"])[2], 180)
+
     def test_a_wrong_region_name_or_a_pin_off_the_map_is_refused(self):
         with self.assertRaises(ml_plan.PlanError) as caught:
             one(dict(self.MAP, highlight=["Examplestan"]))

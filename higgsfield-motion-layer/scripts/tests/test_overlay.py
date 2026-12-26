@@ -87,9 +87,13 @@ class Overlay(unittest.TestCase):
         for layer in receipt["layers"]:
             self.assertEqual(layer["file_sha256"], ml_overlay.sha256(self.work / "rendered" / layer["file"]))
 
-    def test_a_still_is_made_for_each_layer(self):
+    def test_a_still_shows_each_layer_over_the_video(self):
         for name in ("name", "figure", "join"):
-            self.assertGreater((self.work / "stills" / f"{name}.png").stat().st_size, 500)
+            # The stand-in layer is a red box 120 by 60. Count the red it left in the still.
+            out = helpers.run("ffmpeg", "-v", "error", "-i", self.work / "stills" / f"{name}.png", "-vf",
+                              "crop=120:60:20:20,format=rgb24", "-f", "rawvideo", "-", text=False).stdout
+            red = sum(1 for i in range(0, len(out), 3) if out[i] > 200 and out[i + 1] < 60 and out[i + 2] < 60)
+            self.assertGreater(red, 120 * 60 * 0.95, name)
 
     def test_the_input_is_never_written_over(self):
         again = helpers.cli("overlay", "--work", self.work, "--video", self.base, "--out", self.out, check=False)

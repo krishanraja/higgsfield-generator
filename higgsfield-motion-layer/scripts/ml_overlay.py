@@ -194,9 +194,11 @@ def still(base, layer_file, entry, fps, out_png, info=None, base_info=None):
     if entry["kind"] == "transition":
         inside = max(0.0, entry["landed_s"] - 3.0 / float(fps))    # just before the frame is fully covered
     at = entry["start_s"] + inside
-    command = ["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.6f}", "-i", str(base), "-ss", f"{inside:.6f}",
-               *_decoder(info), "-i", str(layer_file), "-filter_complex",
-               f"[1:v]{_to_base_colour(info, base_info)}[l];[0:v][l]overlay=format=auto,"
+    # The layer's frame is picked by its number, not by seeking, because seeking a transparent WebM is not exact.
+    number = int(round(inside * float(fps)))
+    command = ["ffmpeg", "-v", "error", "-y", "-ss", f"{at:.6f}", "-i", str(base), *_decoder(info), "-i",
+               str(layer_file), "-filter_complex",
+               f"[1:v]select=eq(n\\,{number}),setpts=PTS-STARTPTS,{_to_base_colour(info, base_info)}[l];[0:v][l]overlay=format=auto,"
                f"scale=in_color_matrix={base_info['matrix']}:flags=accurate_rnd,format=rgb24", "-frames:v", "1",
                str(out_png)]
     _run(command, f"Making the still for layer \"{entry['id']}\"")
