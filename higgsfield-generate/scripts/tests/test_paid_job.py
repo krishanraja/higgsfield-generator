@@ -4,14 +4,21 @@
 The stand-in is a small script written into a temporary folder. It never reaches the
 network, so these tests need no account and spend nothing.
 """
+import contextlib
+import datetime as dt
+import io
 import json
 import os
+import shlex
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from fnmatch import fnmatch
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -21,9 +28,11 @@ SCRIPT = SCRIPTS / "paid_job.py"
 GUIDE = SCRIPTS.parent / "references" / "paid-job-safeguards.md"
 
 STAND_IN = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, signal, sys
 args = sys.argv[1:]
 folder = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(folder, "folder.log"), "a") as log:
+    log.write(json.dumps([args[:2], sorted(os.listdir(folder))]) + "\n")
 with open(os.path.join(folder, "calls.log"), "a") as log:
     log.write(json.dumps(args) + "\n")
 plan = json.load(open(os.path.join(folder, "plan.json")))
@@ -32,14 +41,24 @@ step = plan.get(key, {"code": 1, "stderr": "unplanned call: " + key})
 for path, text in step.get("write", {}).items():
     with open(path, "w") as damaged:
         damaged.write(text)
+if step.get("kill_caller"):
+    os.kill(os.getppid(), signal.SIGKILL)
+sys.stdout.buffer.write(bytes.fromhex(step.get("stdout_hex", "")))
 sys.stdout.write(step.get("stdout", ""))
 sys.stderr.write(step.get("stderr", ""))
+if step.get("killed"):
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
 sys.exit(step.get("code", 0))
 '''
 SCHEMA = {"aspect_ratios": ["16:9", "9:16", "1:1"], "durations": {"min": 4, "max": 15},
           "parameters": [{"name": "resolution", "enum": ["480p", "720p", "1080p"]}]}
 REQUEST = ["--prompt", "a quiet street", "--start-image", "first.png", "--duration", "8",
            "--aspect_ratio", "9:16", "--resolution", "720p"]
+
+
+JOB = "0c3a5c1e-1111-4222-8333-944455556666"
 
 
 def out(payload):
@@ -259,7 +278,7 @@ class PaidJobTest(unittest.TestCase):
         self.assertEqual(saved["quote_sha256"], paid_job.quote_hash(saved))
         edits = {"credits": 1, "changes": [], "quoted_at": "2099-01-01T00:00:00Z",
                  "piece": "another piece", "job_type": "text_to_image", "model": "other_model",
-                 "workflow": True, "schema_read": False}
+                 "workflow": True, "schema_read": False, "quote_id": "another"}
         self.assertEqual(set(edits) | {"flags"}, set(paid_job.QUOTE_FIELDS))
         for field, value in edits.items():
             self.quote.write_text(json.dumps({**saved, field: value}))
@@ -387,7 +406,6 @@ class PaidJobTest(unittest.TestCase):
         self.assertEqual(len(self.submitted()), 1)
 
     def test_no_ending_after_a_submission_uses_the_nothing_was_submitted_code(self):
-        self.make_quote()
         wait_steps = [out([{"id": "job-1", "status": "completed"}]),
                       out([{"id": "job-1", "status": "failed"}]),
                       {"code": 1, "stderr": "Timeout after 10m"},
@@ -395,6 +413,7 @@ class PaidJobTest(unittest.TestCase):
                       out([{"id": "job-1", "status": "two\nlines", "job_set_type": ""}])]
         for damage in (False, True):
             for step in wait_steps:
+                self.make_quote()
                 self.ledger.unlink(missing_ok=True)
                 create = out(["job-1"])
                 if damage:
@@ -547,6 +566,557 @@ class PaidJobTest(unittest.TestCase):
         self.assertEqual(done.returncode, 5)
         self.assertIn("Do not submit it again", done.stderr)
         self.assertIn("higgsfield generate list --json", done.stderr)
+
+    # --- one approved quote pays for one job
+
+    def marks(self):
+        return sorted(self.folder.glob("quote-used-*"))
+
+    def marks_seen_at_submission(self):
+        """What lay beside the quote each time the tool was asked to submit a job."""
+        seen = [json.loads(line) for line in (self.folder / "folder.log").read_text().splitlines()]
+        return [[name for name in names if name.startswith("quote-used-")]
+                for call, names in seen if call in (["generate", "create"], ["generate", "workflow"])]
+
+    def assert_refused_as_used(self, done, submissions=1):
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("This quote has already been used to submit a job", done.stderr)
+        self.assertIn("nothing was submitted this time", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(len(self.submitted()), submissions)
+
+    def in_process(self, *argv):
+        """Run the script inside this test, so that one of its parts can be made to fail."""
+        said, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(paid_job, "CLI", str(self.tool)), \
+                mock.patch.object(sys, "argv", ["paid_job.py", *argv]), \
+                contextlib.redirect_stdout(said), contextlib.redirect_stderr(errors):
+            try:
+                code = paid_job.main()
+            except KeyboardInterrupt:
+                code = "stopped with no message"
+        return subprocess.CompletedProcess(argv, code, said.getvalue(), errors.getvalue())
+
+    def test_a_command_stopped_while_waiting_cannot_pay_again_with_the_same_quote(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"]), "generate wait": {"kill_caller": True}})
+        self.assertEqual(self.run_quote().returncode, -signal.SIGKILL)
+        self.plan({"generate create": out(["job-2"]),
+                   "generate wait": out({"id": "job-2", "status": "completed"})})
+        again = self.run_quote()
+        self.assert_refused_as_used(again)
+        self.assertIn("paid_job.py rejoin --job-id job-1", again.stderr)
+        self.assertIn(str(self.ledger), again.stderr)
+        self.assertEqual([row["job_id"] for row in self.rows()], ["job-1"])
+
+    def test_a_command_stopped_while_submitting_has_already_marked_the_quote(self):
+        self.make_quote()
+        self.plan({"generate create": {"kill_caller": True}})
+        self.assertEqual(self.run_quote().returncode, -signal.SIGKILL)
+        self.plan({"generate create": out(["job-2"]),
+                   "generate wait": out({"id": "job-2", "status": "completed"})})
+        again = self.run_quote()
+        self.assert_refused_as_used(again)
+        self.assertIn("higgsfield generate list --json", again.stderr)
+
+    def test_two_runs_at_the_same_moment_submit_one_job(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"]),
+                   "generate wait": out({"id": "job-1", "status": "completed"})})
+        command = [sys.executable, str(SCRIPT), "run", "--quote", str(self.quote), "--ledger",
+                   str(self.ledger), "--approved-credits", "50"]
+        env = {**os.environ, "HIGGSFIELD_BIN": str(self.tool)}
+        runs = [subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True) for _ in range(6)]
+        said = [run.communicate() for run in runs]
+        self.assertEqual(sorted(run.returncode for run in runs), [0, 2, 2, 2, 2, 2], said)
+        self.assertEqual(len(self.submitted()), 1)
+
+    def test_the_mark_itself_stops_a_run_that_missed_the_first_check(self):
+        # Two commands that start together can both pass the first check before either has made
+        # the mark. The check is switched off here, so only the way the mark is made is left.
+        self.assertEqual(self.run_quoted({"code": 1, "stderr": "Timeout after 10m"}).returncode, 5)
+        self.plan({"generate create": out(["job-2"]),
+                   "generate wait": out({"id": "job-2", "status": "completed"})})
+        with mock.patch.object(paid_job.os.path, "lexists", return_value=False):
+            again = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                    str(self.ledger), "--approved-credits", "50")
+        self.assert_refused_as_used(again)
+        self.assertIn("rejoin --job-id job-1", again.stderr)
+
+    def test_two_quotes_made_at_the_same_moment_are_two_approvals(self):
+        self.plan({"model get": out(SCHEMA), "generate cost": out({"credits": 42})})
+        hashes = []
+        with mock.patch.object(paid_job, "_now", return_value=paid_job._now()):
+            for _ in range(2):
+                made = self.in_process("quote", "--piece", "sample piece", "--model",
+                                       "sample_video", "--job-type", "image_to_video", "--out",
+                                       str(self.quote), "--", *REQUEST)
+                self.assertEqual(made.returncode, 0, made.stderr)
+                hashes.append(json.loads(self.quote.read_text())["quote_sha256"])
+        self.assertNotEqual(*hashes)
+
+    def test_a_finished_or_failed_job_has_used_its_quote(self):
+        for status, code in (("completed", 0), ("failed", 4)):
+            (self.folder / "calls.log").unlink(missing_ok=True)
+            done = self.run_quoted(out([{"id": "job-1", "status": status}]))
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assert_refused_as_used(self.run_quote())
+
+    def test_a_used_quote_that_is_also_old_points_to_its_job_and_not_to_a_new_quote(self):
+        self.assertEqual(self.run_quoted({"code": 1, "stderr": "Timeout after 10m"}).returncode, 5)
+        later = paid_job._now() + dt.timedelta(minutes=paid_job.QUOTE_MINUTES + 5)
+        with mock.patch.object(paid_job, "_now", return_value=later):
+            again = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                    str(self.ledger), "--approved-credits", "50")
+        self.assert_refused_as_used(again)
+        self.assertIn("rejoin --job-id job-1", again.stderr)
+        self.assertNotIn("minutes old", again.stderr)
+
+    def test_a_copy_of_a_used_quote_is_refused_and_a_new_quote_is_not(self):
+        finished = {"generate create": out(["job-1"]),
+                    "generate wait": out({"id": "job-1", "status": "completed"})}
+        self.make_quote()
+        self.plan(finished)
+        self.assertEqual(self.run_quote().returncode, 0)
+        copy = self.folder / "copy.json"
+        copy.write_bytes(self.quote.read_bytes())
+        self.assert_refused_as_used(self.run_cli(
+            "run", "--quote", str(copy), "--ledger", str(self.ledger), "--approved-credits", "50"))
+        # The same request, quoted again to the same file, is a new approval.
+        self.make_quote()
+        self.plan(finished)
+        self.assertEqual(self.run_quote().returncode, 0)
+        self.assert_refused_as_used(self.run_quote(), submissions=2)
+
+    def test_a_clear_refusal_gives_the_quote_back(self):
+        refusals = [{"code": 1, "stderr": "Higgsfield API error (HTTP 402)"},
+                    {"code": 1, "stderr": "Session expired."},
+                    {"code": 1, "stderr": "Insufficient credits"},
+                    {"code": 1, "stdout": json.dumps({"error": "Not enough credits"}, indent=2)}]
+        for refusal in refusals:
+            for log in ("calls.log", "folder.log"):
+                (self.folder / log).unlink(missing_ok=True)
+            self.ledger.unlink(missing_ok=True)
+            refused = self.run_quoted({}, create=refusal)
+            self.assertEqual(refused.returncode, 4, (refusal, refused.stderr))
+            self.assertIn("The job was not accepted", refused.stderr)
+            self.assertEqual(len(self.marks_seen_at_submission()[0]), 1,
+                             "the mark must be there before the job is submitted")
+            self.assertEqual(self.marks(), [], refusal)
+            self.assertFalse(self.ledger.exists())
+            self.plan({"generate create": out(["job-1"]),
+                       "generate wait": out({"id": "job-1", "status": "completed"})})
+            self.assertEqual(self.run_quote().returncode, 0, refusal)
+            self.assert_refused_as_used(self.run_quote(), submissions=2)
+            for mark in self.marks():
+                mark.unlink()
+
+    def test_a_reply_that_leaves_doubt_keeps_the_mark_and_is_written_down(self):
+        page = "Failed to decode response. Body: <html>HTTP 403 content policy</html>"
+        cut_short = '{"id": "job-1", "status": "in_progress", "note": "accepts only'
+        unclear = [{"code": 1, "stderr": "connection reset by peer"},
+                   {"code": 1, "stderr": "Timeout after 10m"},
+                   {"code": 1, "stderr": "Higgsfield API error (HTTP 503)"},
+                   {"code": 1, "stderr": "Higgsfield API error (HTTP 409)"},
+                   {"code": 1, "stderr": "Invalid values: duration=8 (allowed: 5, 10)"},
+                   {"code": 1, "stderr": "retrying after a timeout\nInsufficient credits"},
+                   {"code": 1, "stderr": f"Created {JOB}\nSession expired."},
+                   {"code": 1, "stdout": json.dumps({"jobId": JOB, "error": "Session expired."})},
+                   {"code": 1, "stderr": "Job submitted.\nCould not read it back: HTTP 401"},
+                   {"code": 1, "stderr": "Job was accepted, then moderated. Credits refunded."},
+                   {"code": 1, "stderr": "Session expired. Signing in again...", "killed": True},
+                   {"code": 1, "stdout": "<html>HTTP 403</html>"},
+                   {"code": 1, "stderr": page},
+                   {"code": 1, "stderr": 'Job ended with status "failed"'},
+                   {"code": 1, "stdout": cut_short},
+                   {"code": 1, "stdout": json.dumps({"data": {"id": "job-1"}}),
+                    "stderr": "Insufficient credits"},
+                   {"code": 0, "stdout": "not a job, HTTP 403"},
+                   {"code": 0, "stdout": json.dumps({"error": "content policy"})},
+                   {"code": 0},
+                   {"code": 0, "stdout_hex": "ff80fe"},
+                   {"code": 127, "stderr": "env: node: No such file or directory"}]
+        for step in unclear:
+            (self.folder / "calls.log").unlink(missing_ok=True)
+            self.ledger.unlink(missing_ok=True)
+            done = self.run_quoted({}, create=step)
+            self.assertEqual(done.returncode, 5, (step, done.stdout + done.stderr))
+            self.assertNotIn("Traceback", done.stderr)
+            self.assertIn("Do not submit it again", done.stderr)
+            row, = self.rows()
+            self.assertEqual((row["event"], row["piece"], row["model"], row["quoted_credits"]),
+                             ("unread_reply", "sample piece", "sample_video", 42), step)
+            self.assertEqual(row["exit_code"], -signal.SIGKILL if step.get("killed")
+                             else step["code"])
+            self.assertNotIn("job_id", row)
+            if step.get("stderr"):
+                self.assertIn(step["stderr"].splitlines()[0], row["reply"])
+            self.assert_refused_as_used(self.run_quote())
+            self.assertEqual((self.summary()["generations"], self.summary()["credits_unknown"]),
+                             (0, 0))
+
+    def test_only_a_whole_reply_that_says_a_known_refusal_is_a_refusal(self):
+        def refused(text, code=1, prompt="a quiet street"):
+            as_error = paid_job.refusal(code, "", text, ["--prompt", prompt])
+            as_output = paid_job.refusal(code, text, "", ["--prompt", prompt])
+            self.assertEqual(as_error, as_output, text)
+            return as_error is not None
+
+        known = ["Session expired.", "Error: Not authenticated.", "not signed in",
+                 "not logged in", "Unauthorized", "Not enough credits", "Out of credits!",
+                 "Insufficient credits", "Payment required",
+                 '{"error": {"code": 402, "message": "Not enough credits"}}',
+                 '{"detail": "Not authenticated"}', '{"status": 401}']
+        known += [f"Higgsfield API error (HTTP {status})"
+                  for status in (400, 401, 402, 403, 404, 422, 429)]
+        for text in known:
+            self.assertTrue(refused(text), text)
+            for code in (0, -9, -15, 128, 137):
+                self.assertFalse(refused(text, code), (code, text))
+            self.assertTrue(refused(text, 127), text)
+            # The same refusal with anything else beside it may follow an accepted job.
+            for more in (JOB, f"id {JOB}", "job 8812", "jobId=8812", "job_id: a1b2", "gen-77f0",
+                         "On its way", "Signing in again...", "Try later"):
+                self.assertFalse(refused(f"{more} {text}"), (more, text))
+                self.assertFalse(refused(f"{text} {more}"), (more, text))
+                self.assertFalse(refused(f"{more}\n{text}"), (more, text))
+        for word in ("submitted", "accepted", "created", "queued", "started", "running",
+                     "processing", "pending", "moderated", "cancelled", "canceled", "completed",
+                     "finished", "failed", "refunded", "charged", "timeout", "timed out",
+                     "retrying", "connection reset"):
+            self.assertFalse(refused(f"{word}. Session expired."), word)
+            self.assertFalse(refused(f"Not enough credits: {word}"), word)
+        for status in (200, 202, 405, 408, 409, 425, 499, 500, 502, 503, 504):
+            self.assertFalse(refused(f"Higgsfield API error (HTTP {status})"), status)
+        for unclear in ("", "Error", "Higgsfield API error", "HTTP 4020", "HTTP 40",
+                        "<html>HTTP 403</html>", '{"error": "Not enough credits"',
+                        '["Not enough credits"]', '"Not enough credits"', "Session\nexpired.",
+                        "Session expired.\nSession expired.",
+                        '{"error": "Not enough credits"}\n{"error": "Not enough credits"}',
+                        '{"error": "Session expired.", "id": 7}',
+                        '{"error": "Session expired.", "task": "a1"}',
+                        '{"id": 7, "error": "Session expired."}'):
+            self.assertFalse(refused(unclear), unclear)
+        self.assertEqual(paid_job.refusal(1, '{\n  "error": "Not enough credits"\n}', "", []),
+                         "error: Not enough credits")
+
+    def test_a_refusal_word_from_the_request_itself_is_not_a_refusal(self):
+        for prompt, said in (("a sign that says payment required",
+                              "server busy: a sign that says payment required"),
+                             ("Payment required", "Error: Payment required")):
+            self.make_quote(["--prompt", prompt, "--start-image", "a.png"])
+            (self.folder / "calls.log").unlink()
+            self.plan({"generate create": {"code": 1, "stderr": said}})
+            self.assertEqual(self.run_quote().returncode, 5, said)
+            self.assert_refused_as_used(self.run_quote())
+
+    def test_a_reply_too_deep_or_too_long_to_read_as_json_is_a_lost_reply(self):
+        for text in ("[" * 100_000, '{"note": ' + "9" * 5_000 + "}"):
+            for code in (0, 1):
+                (self.folder / "calls.log").unlink(missing_ok=True)
+                self.ledger.unlink(missing_ok=True)
+                done = self.run_quoted({}, create={"code": code, "stdout": text})
+                self.assertEqual(done.returncode, 5, done.stderr[-300:])
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertEqual(self.rows()[-1]["exit_code"], code, "the reply was read")
+                self.assert_refused_as_used(self.run_quote())
+
+    def test_a_reply_that_is_not_proper_text_is_still_read(self):
+        words = f"connection lost at the caf\u00e9 after {JOB}"
+        # The same bytes have to be read on a computer that is not set to UTF-8.
+        with mock.patch.dict(os.environ, {"LC_ALL": "C", "PYTHONUTF8": "0",
+                                          "PYTHONCOERCECLOCALE": "0"}):
+            done = self.run_quoted({}, create={"stdout_hex": "ff80fe20" + words.encode().hex()})
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertIn(words, self.rows()[-1]["reply"])
+
+    def test_a_submission_interrupted_by_hand_is_a_lost_reply(self):
+        self.make_quote()
+        with mock.patch.object(paid_job, "call", side_effect=KeyboardInterrupt):
+            stopped = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                      str(self.ledger), "--approved-credits", "50")
+        self.assertEqual(stopped.returncode, 5)
+        self.assertIn("Do not submit it again", stopped.stderr)
+        self.assertEqual([row["event"] for row in self.rows()], ["unread_reply"])
+        self.assert_refused_as_used(self.run_quote(), submissions=0)
+
+    def test_an_unread_reply_is_kept_without_its_secrets_or_the_prompt(self):
+        # Made-up values, put together here so that no file holds anything secret-shaped.
+        job = "0c3a5c1e-1111-4222-8333-944455556666"
+        made_up = ["sk-" + "a1B2" * 6, "eyJ" + "ab1" * 5 + ".eyJ" + "cd2" * 5 + ".ef3" * 2,
+                   "9f8e7d6c" * 5, "hunter" + "22x", "c00kie" + "value", "s1g" + "nature99",
+                   "AKIA" + "Q7" * 8, "us3r:pa55" + "word", "key-id-1:" + "k3y" * 9,
+                   "Qw" * 16, "un" + "finished-7"]
+        prompt = 'a "quiet" caf\u00e9 at night'
+        reply = "\n".join([
+            "Authorization: Key " + made_up[8], "Set-Cookie: sid=" + made_up[4] + "; Path=/",
+            "token " + made_up[1], made_up[6], made_up[9],
+            "-----BEGIN PRIVATE KEY-----\n" + made_up[2] + "\n-----END PRIVATE KEY-----",
+            "https://" + made_up[7] + "@example.test/a?X-Signature=" + made_up[5] + "&n=1",
+            json.dumps({"job": job, "api_key": made_up[0], "params": {"prompt": prompt},
+                        "client_secret": made_up[2], "nested": json.dumps({"password": made_up[3]})}),
+            "a line\u2028and\u0085another", '"access_token": "' + made_up[10]])
+        self.make_quote(["--prompt", prompt, "--start-image", "a.png"])
+        self.plan({"generate create": {"code": 1, "stdout": reply,
+                                       "stderr": "unexpected end of reply, bearer " + made_up[0]}})
+        done = self.run_quote()
+        self.assertEqual(done.returncode, 5, done.stderr)
+        row, = paid_job.record.read_ledger(self.ledger)
+        self.assertEqual(row["event"], "unread_reply")
+        self.assertIn("unexpected end of reply", row["reply"])
+        self.assertIn(job, row["reply"], "the job id is what finds the job again")
+        for text in (self.ledger.read_text(), done.stdout, done.stderr,
+                     "".join(mark.read_text() for mark in self.marks())):
+            for secret in made_up:
+                self.assertNotIn(secret, text)
+            self.assertNotIn("quiet", text)
+
+    def test_each_kind_of_secret_is_taken_out_when_it_stands_alone(self):
+        # Every value here is short and plain, so only the rule for its own kind can find it.
+        short = "q7" + "w8e9r1"
+        for before, value, after in [
+                ("-----BEGIN PRIVATE KEY-----\n", "made up\nlines", "\n-----END PRIVATE KEY-----"),
+                ("-----BEGIN RSA PRIVATE KEY-----\n", "cut short", ""),
+                ("sent bearer ", short * 2, " to it"), ("sent token ", short * 2, " to it"),
+                ("see https://example.test/a?part=", short, " for more"),
+                ("see https://example.test/a#", short, " for more"),
+                ("hf_key=", short, " was used"), ('{"key": "', short, '"}'),
+                ("auth: ", short, " was used"), ("Cookies sid=", short, "; Path=/"),
+                ("x-auth: ", short, " was used"),
+                ("Authorization: Digest made=up, part=", short, ""),
+                ("Set-Cookie: theme=", short, ""),
+                *((f"{name}=", short, " was used") for name in (
+                    "access_token", "client_secret", "password", "passwd", "passphrase", "pwd",
+                    "apiKey", "accesskey", "credential", "signature", "sessionId", "jwt"))]:
+            said = paid_job.plain_reply("", f"lost {before}{value}{after}", REQUEST)
+            self.assertNotIn(value.split()[0], said, before)
+            self.assertIn("lost", said)
+            self.assertIn(paid_job.REMOVED, said, before)
+        kept = "the author chose an inside keyframe: 3 of 8, monkey: yes"
+        self.assertEqual(paid_job.plain_reply("", kept, REQUEST), kept)
+
+    def test_the_prompt_is_taken_out_however_the_reply_prints_it(self):
+        for prompt, printed in [
+                ("Tom & Ada at tea", ["Tom & Ada at tea", "Tom \\u0026 Ada at tea",
+                                      "Tom   &\n  Ada at tea"]),
+                ("a <b> sign", ["a \\u003cb\\u003e sign", "a \\u003Cb\\u003E sign"]),
+                ('a "quiet"\ncaf\u00e9', ['a "quiet" caf\u00e9', 'a \\"quiet\\"\\ncaf\\u00e9',
+                                         'above\\na \\"quiet\\"\\ncaf\u00e9']),
+                ("back\\slash \U0001f600", ["back\\\\slash \\ud83d\\ude00",
+                                           "back\\slash \U0001f600"]),
+                ('say "hi" & go', ['say \\\\\\"hi\\\\\\" & go', 'say \\\\\\"hi\\\\\\" \\\\u0026 go']),
+                ("a quiet street\n\nat night", ["at night", "a quiet street"])]:
+            for text in printed:
+                said = paid_job.plain_reply("", f"lost: {text}", ["--prompt", prompt])
+                self.assertIn(said, ("lost: [prompt]", "lost: above\\n[prompt]"), (prompt, text))
+        self.assertEqual(paid_job.plain_reply("", "a cat scatters", ["--prompt", "cat"]),
+                         "a [prompt] scatters")
+
+    def test_the_note_from_waiting_holds_no_secret_and_no_prompt(self):
+        secret, prompt = "9f8e7d6c" * 5, "a surprise party\nfor Ada"
+        for said in (f"connection reset, token={secret}",
+                     f"connection reset, params: prompt: {prompt}",
+                     "connection reset, params: prompt: a surprise party for Ada",
+                     # A random key that crosses the place where the note is cut.
+                     "connection reset " + "so " * 90 + secret + " so" * 90):
+            self.make_quote(["--prompt", prompt, "--start-image", "a.png"])
+            self.plan({"generate create": out(["job-1"]),
+                       "generate wait": {"code": 1, "stderr": said}})
+            done = self.run_quote()
+            self.assertEqual(done.returncode, 5, done.stderr)
+            note = self.rows()[-1]["note"]
+            self.assertLessEqual(len(note), 300)
+            for text in (self.ledger.read_text(), done.stdout, done.stderr):
+                self.assertNotIn(secret[:8], text)
+                self.assertNotIn("surprise", text)
+                self.assertNotIn("Ada", text)
+        self.assertIn("connection reset", note)
+
+    def test_waiting_again_does_not_know_the_prompt_so_it_keeps_only_the_failure_words(self):
+        prompt = "a surprise party for Ada"
+        for said, note in ((f"connection reset, params: prompt: {prompt}", None),
+                           (f"params: prompt: {prompt}, " + "x " * 200 + "(HTTP 403)",
+                            "HTTP 403")):
+            self.ledger.unlink(missing_ok=True)
+            self.plan({"generate wait": {"code": 1, "stderr": said}})
+            self.run_cli("rejoin", "--job-id", "job-1", "--piece", "sample piece", "--model",
+                         "sample_video", "--ledger", str(self.ledger))
+            self.assertEqual(self.rows()[-1].get("note"), note)
+            self.assertNotIn("surprise", self.ledger.read_text())
+
+    def test_the_printed_command_runs_when_a_name_or_a_path_holds_a_space(self):
+        folder = self.folder / "my work; it's here"
+        folder.mkdir()
+        self.quote, self.ledger = folder / "quote.json", folder / "s.jsonl"
+        self.plan({"model get": out(SCHEMA), "generate cost": out({"credits": 42})})
+        piece = 'the "big" $HOME piece'
+        self.run_cli("quote", "--piece", piece, "--model", "sample_video", "--job-type",
+                     "image_to_video", "--out", str(self.quote), "--", *REQUEST)
+        self.plan({"generate create": out(["job-1"]),
+                   "generate wait": {"code": 1, "stderr": "Timeout after 10m"}})
+        waiting, refused = self.run_quote(), self.run_quote()
+        self.assertEqual((waiting.returncode, refused.returncode), (5, 2), refused.stderr)
+        self.plan({"generate wait": out({"id": "job-1", "status": "completed"})})
+        for said in (waiting.stdout, refused.stderr):
+            command, = [part for part in said.split("`") if part.startswith("paid_job.py rejoin")]
+            script, *arguments = shlex.split(command)
+            done = self.run_cli(*arguments)
+            self.assertEqual(done.returncode, 0, (command, done.stderr))
+            self.assertEqual((self.rows()[-1]["piece"], self.rows()[-1]["status"]),
+                             (piece, "completed"))
+        self.assertEqual(len(list(folder.iterdir())), 3, "the quote, its mark and one record")
+
+    def test_a_used_quote_with_no_known_job_points_to_the_kept_reply(self):
+        create = {"code": 1, "stdout": json.dumps({"data": {"id": JOB}}),
+                  "stderr": "Timeout after 10m"}
+        self.assertEqual(self.run_quoted({}, create=create).returncode, 5)
+        self.assertIn(JOB, self.rows()[-1]["reply"])
+        again = self.run_quote()
+        self.assert_refused_as_used(again)
+        self.assertIn("unread_reply", again.stderr)
+        self.assertIn(str(self.ledger), again.stderr)
+        self.assertIn("higgsfield generate list --json", again.stderr)
+        self.assertNotIn("No job id was kept", again.stderr)
+        # A mark that was only half written still refuses, in a plain sentence.
+        self.marks()[0].write_text("")
+        empty = self.run_quote()
+        self.assert_refused_as_used(empty)
+        self.assertIn("higgsfield generate list --json", empty.stderr)
+        self.assertNotIn("None", empty.stderr)
+
+    def test_a_quote_reached_through_a_link_is_the_same_quote(self):
+        self.assertEqual(self.run_quoted({"code": 1, "stderr": "Timeout after 10m"}).returncode, 5)
+        elsewhere = self.folder / "elsewhere"
+        elsewhere.mkdir()
+        self.quote = elsewhere / "quote.json"
+        self.quote.symlink_to(self.folder / "quote.json")
+        self.assert_refused_as_used(self.run_quote())
+
+    def test_a_tool_that_cannot_start_is_a_lost_reply(self):
+        self.make_quote()
+        self.tool.write_text("a damaged file, which is not a program\n")
+        done = self.run_quote()
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual([row["event"] for row in self.rows()], ["unread_reply"])
+
+    def test_every_setting_that_holds_a_prompt_is_taken_out(self):
+        said = paid_job.plain_reply("", "lost: a quiet street without red umbrellas",
+                                    ["--prompt", "a quiet street",
+                                     "--negative-prompt", "red umbrellas"])
+        self.assertEqual(said, "lost: [prompt] without [prompt]")
+
+    def test_a_job_id_in_capital_letters_is_kept(self):
+        self.assertIn(JOB.upper(), paid_job.plain_reply("", f"lost {JOB.upper()}", REQUEST))
+
+    def test_a_damaged_mark_still_refuses(self):
+        self.assertEqual(self.run_quoted({"code": 1, "stderr": "Timeout after 10m"}).returncode, 5)
+        mark, = self.marks()
+        mark.write_bytes(b"\xff\xfe\n[1]\n" + mark.read_bytes())
+        refused = self.run_quote()
+        self.assert_refused_as_used(refused)
+        self.assertIn("rejoin --job-id job-1", refused.stderr)
+
+    def test_the_mark_holds_the_full_path_of_the_record(self):
+        self.make_quote()
+        self.plan({"generate create": {"code": 1, "stderr": "connection reset by peer"}})
+        with contextlib.chdir(self.folder):
+            done = self.in_process("run", "--quote", "quote.json", "--ledger", self.ledger.name,
+                                   "--approved-credits", "50")
+        self.assertEqual(done.returncode, 5, done.stderr)
+        mark, = self.marks()
+        self.assertEqual(os.path.realpath(json.loads(mark.read_text().splitlines()[0])["ledger"]),
+                         os.path.realpath(self.ledger))
+
+    def test_an_empty_reply_and_a_very_long_one_are_both_recorded(self):
+        self.assertEqual(self.run_quoted({}, create={"code": 1}).returncode, 5)
+        self.assertEqual(self.rows()[-1]["reply"], "no reply")
+        self.assertEqual(len(paid_job.plain_reply("", "lost it " * 1000, REQUEST)), 2000)
+
+    def test_a_line_that_cannot_be_written_as_text_is_printed(self):
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            kept = paid_job._keep(self.ledger, [{"event": "unread_reply", "piece": "caf\udcc3"}])
+        self.assertFalse(kept)
+        self.assertIn("could not be written", said.getvalue())
+
+    def test_an_unread_reply_that_cannot_be_recorded_is_printed(self):
+        done = self.run_quoted({}, create={"code": 1, "stderr": "connection reset by peer",
+                                           "write": {str(self.ledger): "damaged\n"}})
+        self.assertEqual(done.returncode, 5, done.stderr)
+        self.assertIn("The job may have been accepted.", done.stderr.split("WARNING:")[1]
+                      .splitlines()[0])
+        self.assertNotIn("The job is not lost.", done.stderr)
+        self.assertNotIn("The reply is kept in", done.stderr)
+        kept, = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+        self.assertEqual((kept["event"], kept["reply"]),
+                         ("unread_reply", "connection reset by peer"))
+
+    def open_that_fails_for_the_mark(self, modes):
+        real_open = Path.open
+
+        def opened(path, mode="r", *args, **kwargs):
+            if path.name.startswith("quote-used-") and mode in modes:
+                raise OSError("no space left")
+            return real_open(path, mode, *args, **kwargs)
+        return mock.patch.object(paid_job.Path, "open", opened)
+
+    def test_a_long_reason_for_no_quote_is_cut_short(self):
+        done = self.make_quote(cost={"code": 1, "stderr": "unavailable " * 100})
+        self.assertEqual(done.returncode, 3)
+        self.assertLess(len(done.stdout), 700)
+
+    def test_a_job_is_followed_when_its_id_cannot_be_added_to_the_mark(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"]),
+                   "generate wait": out({"id": "job-1", "status": "completed"})})
+        with self.open_that_fails_for_the_mark("a"):
+            done = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                   str(self.ledger), "--approved-credits", "50")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.rows()[-1]["status"], "completed")
+        self.assert_refused_as_used(self.run_quote())
+
+    def test_git_ignores_the_mark(self):
+        ignored = SCRIPTS.parents[1] / ".gitignore"
+        if not ignored.is_file():
+            self.skipTest("this skill was installed without the repository around it")
+        mark = paid_job._mark_path(str(self.quote), {"quote_sha256": "0" * 64}).name
+        self.assertTrue(any(fnmatch(mark, line) for line in ignored.read_text().split()), mark)
+
+    def test_nothing_is_submitted_when_the_mark_cannot_be_written(self):
+        self.make_quote()
+        self.plan({"generate create": out(["job-1"])})
+        for part, broken in (("open", self.open_that_fails_for_the_mark("xwa")),
+                             ("write", mock.patch.object(paid_job.os, "fsync",
+                                                         side_effect=OSError("no space left")))):
+            with broken:
+                refused = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                          str(self.ledger), "--approved-credits", "50")
+            self.assertEqual(refused.returncode, 2, (part, refused.stderr))
+            self.assertIn("Nothing was submitted.", refused.stderr)
+            self.assertEqual(self.marks(), [], part)
+        self.assertEqual(self.submitted(), [])
+
+    def test_a_missing_tool_is_reported_before_the_quote_is_marked(self):
+        self.make_quote()
+        self.tool.unlink()
+        done = self.run_quote()
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("not installed", done.stderr)
+        self.assertIn("Nothing was submitted.", done.stderr)
+        self.assertEqual(self.marks(), [])
+
+    def test_a_mark_that_cannot_be_removed_is_said(self):
+        self.make_quote()
+        self.plan({"generate create": {"code": 1, "stderr": "Session expired."}})
+        with mock.patch.object(paid_job.Path, "unlink", side_effect=OSError("busy")):
+            refused = self.in_process("run", "--quote", str(self.quote), "--ledger",
+                                      str(self.ledger), "--approved-credits", "50")
+        self.assertEqual(refused.returncode, 4)
+        self.assertIn("Quote the job again", refused.stderr)
+        self.assert_refused_as_used(self.run_quote())
 
     def test_outcomes_are_sorted_into_stop_or_keep_waiting(self):
         stop = ["Session expired.", "Missing required params: prompt", "Unknown params: foo",

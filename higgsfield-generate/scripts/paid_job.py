@@ -11,6 +11,8 @@ without a fresh quote for exactly the same request and the credits the person ag
 Before it submits, `run` checks that the job can be recorded: the piece, the model and
 the record file. After it submits, it prints the job ids before anything else, and it
 never ends with the code that means "nothing was submitted".
+One quote pays for one job: `run` marks the quote as used just before it submits, and
+refuses a quote that is already marked.
 Every Higgsfield call goes through the `higgsfield` command-line tool.
 
 Commands:
@@ -24,15 +26,19 @@ Commands:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record_generation as record  # noqa: E402
@@ -313,6 +319,17 @@ REAL_FAILURE = re.compile(
     r"insufficient (?:credits?|balance|funds)|not enough credits|out of credits|"
     r"payment required|ended with status|\bnsfw\b|\bip_detected\b|content policy|"
     r"\bmoderat(?:ed|ion)\b|HTTP 4(?!08|29)\d\d", re.IGNORECASE)
+# The few replies to a submission that clearly refuse it: the person is not signed in, there are
+# not enough credits, or Higgsfield answered with one of these HTTP statuses.
+_REFUSED = (r"session expired|not (?:authenticated|signed in|logged in)|unauthori[sz]ed|"
+            r"(?:not enough|insufficient|out of) credits|payment required|"
+            r"(?:HTTP|status|code)[ :]*(?:40[0-4]|422|429)")
+REFUSED = re.compile(_REFUSED, re.IGNORECASE)
+# A whole reply that says a refusal and nothing else, but for the few words that frame one.
+ONLY_REFUSED = re.compile(
+    rf"(?:(?:{_REFUSED}|errors?|higgsfield|api|status|code|message|detail)[ .,:;!()]*)+",
+    re.IGNORECASE)
+UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 FAILED_STATUSES = {"failed", "error", "nsfw", "ip_detected", "canceled", "cancelled",
                    "rejected", "moderated", "blocked", "refunded"}
 
@@ -320,7 +337,9 @@ FAILED_STATUSES = {"failed", "error", "nsfw", "ip_detected", "canceled", "cancel
 def call(arguments: list[str], timeout: float | None = None) -> tuple[int, str, str]:
     """Run the Higgsfield tool. A missing tool or a timeout is reported, not raised."""
     try:
-        done = subprocess.run([CLI, *arguments], capture_output=True, text=True, timeout=timeout)
+        # A reply that is not proper text must still be read: the job may already be paid for.
+        done = subprocess.run([CLI, *arguments], capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
         return done.returncode, done.stdout, done.stderr
     except FileNotFoundError:
         return 127, "", f"{CLI}: command not found"
@@ -331,7 +350,7 @@ def call(arguments: list[str], timeout: float | None = None) -> tuple[int, str, 
 def parse_json(text: str) -> Any:
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
 
 
@@ -357,6 +376,7 @@ def classify(code: int, stdout: str, stderr: str) -> tuple[str, str]:
     repeats the prompt and the settings, so the failure words are then looked for only in
     the error text, never in that JSON: a prompt that holds such a word must not turn a
     running job into a failed one, because a person told to try again would pay twice.
+    The detail is a whole line of the reply. The caller cleans it first and cuts it after.
     """
     payload = parse_json(stdout)
     statuses = [record.normal_status(job.get("status")) for job in record.job_records(payload)
@@ -370,13 +390,91 @@ def classify(code: int, stdout: str, stderr: str) -> tuple[str, str]:
     text = (stderr if statuses else f"{stdout}\n{stderr}").strip()
     match = REAL_FAILURE.search(text)
     if match:
-        line = next((l.strip() for l in text.splitlines() if match.group(0) in l), text[:300])
-        return "failed", line[:300]
+        return "failed", next((l.strip() for l in text.splitlines() if match.group(0) in l), text)
     if statuses:
         waiting = next((s for s in statuses if s != record.COUNTED_STATUS), statuses[0])
-        said = stderr.strip().splitlines()[-1].strip()[:200] if stderr.strip() else ""
+        said = stderr.strip().splitlines()[-1].strip() if stderr.strip() else ""
         return "unfinished", f"its status is {waiting}" + (f"; {said}" if said else "")
-    return "unfinished", (text.splitlines()[-1].strip()[:300] if text else "no reply")
+    return "unfinished", (text.splitlines()[-1].strip() if text else "no reply")
+
+
+def refusal(code: int, stdout: str, stderr: str, flags: list[str]) -> str | None:
+    """Return the words in which Higgsfield clearly refused a submission, or None.
+
+    A refusal gives the quote back, and a wrong one would let it pay twice, so any doubt means
+    None. The tool must have ended by itself with a failure. Its whole reply must be one line or
+    one JSON object that says a known refusal and nothing else: a job id, a word such as
+    "accepted" or a second line leaves doubt. So does a request that holds a refusal's words,
+    because the reply may only be repeating it.
+    """
+    text = f"{stderr}\n{stdout}".strip()
+    if isinstance(parse_json(text), dict):
+        text = " ".join(re.sub(r'[{}\[\]"]', "", text).split())
+    clear = (1 <= code <= 127 and ONLY_REFUSED.fullmatch(text) and REFUSED.search(text)
+             and not REFUSED.search(" ".join(flags)))
+    return text if clear else None
+
+
+REMOVED = "[removed]"
+# A value: in escaped quotes, in quotes (the closing one may be cut off), or up to `end`.
+_VALUE = r"""(?:\\+"[^"]*(?:"|\Z)|"(?:[^"\\]|\\.)*(?:"|\Z)|'[^']*(?:'|\Z)|{end})"""
+SECRETS = [(re.compile(pattern, re.IGNORECASE | re.DOTALL), kept + REMOVED + after)
+           for pattern, kept, after in (
+    (r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*-----|\Z)", "", ""),
+    (r"""((?:authorization|cookie)\\*["']?\s*[:=]\s*)""" + _VALUE.replace("{end}", r"[^\r\n]*"),
+     r"\1", ""),
+    (r"((?:(?:token|secret|passw(?:or)?d|passphrase|pwd|(?:api|access|private)[_-]?key|credential|"
+     r"""signature|session[_-]?id|jwt)[\w-]{0,40}|(?<![^\W_])(?:key|auth|sid))\\*["']?\s*[:=]\s*)"""
+     + _VALUE.replace("{end}", r"[^\s,;&}\]]+"), r"\1", ""),
+    (r"(\b(?:bearer|basic|token|key)\s+)[\w.~+/=:-]{16,}", r"\1", ""),
+    (r"""(://)[^\s/@"'<>]+@""", r"\1", "@"),
+    (r"""(://[^\s"'<>?#\\]+[?#])(?:[^\s"'<>\\]|\\(?!["']))+""", r"\1", ""),
+)]
+# The first letters of common kinds of key, for a key too short to be hidden as random.
+KNOWN_KEY = re.compile(
+    r"\b(?:sk|pk|rk|hf|gh[opusr]|github_pat|glpat|xox[abeoprs]|AKIA|ASIA|AIza|ya29)"
+    r"[-_.]?[\w-]{12,}")
+
+
+def _hide_random(match: re.Match[str]) -> str:
+    """Hide a long run of characters that looks random, as a key does."""
+    word = match.group(0)
+    mixed = (any(c.isdigit() for c in word) and any(c.isalpha() for c in word)) or (
+        word != word.lower() and word != word.upper())
+    return REMOVED if mixed else word
+
+
+def _printed(words: str) -> str:
+    """Return a pattern that finds these words as given or as JSON escapes them, however spaced."""
+    forms = [words, json.dumps(words)[1:-1], json.dumps(words, ensure_ascii=False)[1:-1]]
+    forms += [re.sub("[&<>]", lambda char: f"\\u{ord(char.group()):04x}", form) for form in forms]
+    # JSON inside JSON escapes the words a second time.
+    forms += [json.dumps(form)[1:-1] for form in forms]
+    space = r"(?:\s|\\[nrt])+"
+    found = "|".join(space.join(map(re.escape, re.split(space, form.strip()))) for form in forms)
+    return rf"(?:(?<!\w)|(?<=\\[nrt]))(?:{found})(?!\w)"
+
+
+def plain_reply(stdout: str, stderr: str, flags: list[str]) -> str:
+    """Return the tool's reply as one line, without the prompt and anything secret-shaped.
+
+    The prompt, or any whole line of it, is found as it was given or as JSON escapes it, however
+    it is spaced. A prompt that the tool shortened or reworded is not found. A job id has the
+    shape of a UUID. It is kept, because it is what finds the job again, unless the reply gives
+    it as the value of a key, a token or the like.
+    """
+    text = f"{stderr}\n{stdout}"
+    prompts = [v for name, values in parse_flags(flags).items() if "prompt" in name for v in values]
+    for words in (part for prompt in prompts for part in (prompt, *prompt.splitlines())):
+        if words.strip():
+            text = re.sub(_printed(words), "[prompt]", text, flags=re.IGNORECASE)
+    for pattern, kept in SECRETS:
+        text = pattern.sub(kept, text)
+    text = "".join(part if re.fullmatch(UUID, part, re.IGNORECASE)
+                   else re.sub(r"[A-Za-z0-9+/_=.-]{24,}", _hide_random, part)
+                   for part in re.split(f"({UUID})", text, flags=re.IGNORECASE))
+    # One line, because the record holds one JSON object on each line.
+    return " ".join(KNOWN_KEY.sub(REMOVED, text).split())[:2000]
 
 
 def quote_credits(payload: Any) -> float | None:
@@ -396,14 +494,15 @@ def quote_credits(payload: Any) -> float | None:
 
 
 QUOTE_FIELDS = ("piece", "job_type", "model", "workflow", "flags", "credits", "changes",
-                "schema_read", "quoted_at")
+                "schema_read", "quoted_at", "quote_id")
 
 
 def quote_hash(quote: dict[str, Any]) -> str:
     """Hash every field of a quote, so a change to any of them is noticed.
 
-    This catches a quote file that was edited by hand or by mistake. It is not a lock:
-    anyone who can run this script can also make a new quote.
+    This catches a quote file that was edited by hand or by mistake. It does not stop
+    anyone who can run this script from making a new quote. Each quote has its own
+    `quote_id`, so two quotes for the same request never share a hash.
     """
     body = json.dumps({field: quote.get(field) for field in QUOTE_FIELDS}, sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
@@ -511,7 +610,7 @@ def cmd_quote(args: argparse.Namespace) -> int:
         "piece": args.piece.strip(), "job_type": args.job_type, "model": args.model.strip(),
         "workflow": args.workflow, "flags": args.flags,
         "credits": credits, "changes": changes, "schema_read": schema is not None,
-        "quoted_at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "quoted_at": _now().strftime("%Y-%m-%dT%H:%M:%SZ"), "quote_id": uuid.uuid4().hex,
     }
     quote["quote_sha256"] = quote_hash(quote)
     Path(args.out).write_text(json.dumps(quote, indent=2) + "\n", encoding="utf-8")
@@ -524,7 +623,7 @@ def cmd_quote(args: argparse.Namespace) -> int:
     if not changes and schema is not None:
         print("The model accepts every setting as asked.")
     if credits is None:
-        reason = classify(code, out, err)[1]
+        reason = classify(code, out, err)[1][:300]
         print(f"No cost quote is available for this job ({reason}). Tell the person that "
               "before any credits are spent.")
         print(f"The quote was saved to {args.out}. Nothing was spent.")
@@ -532,6 +631,70 @@ def cmd_quote(args: argparse.Namespace) -> int:
     print(f"This job is quoted at {credits:g} credit(s).")
     print(f"The quote was saved to {args.out}. Nothing was spent. Ask before running it.")
     return 0
+
+
+def _mark_path(path: str, quote: dict[str, Any]) -> Path:
+    """Name the file that marks a quote as used.
+
+    It sits beside the quote and is named after the quote's hash, so a new quote has its own
+    mark and a copy of a used quote in the same folder has the same one.
+    """
+    return Path(path).resolve().parent / f"quote-used-{quote['quote_sha256'][:16]}.jsonl"
+
+
+def _rejoin_command(job_id: str, piece: Any, model: Any, ledger: Any) -> str:
+    """Return the command that waits again, safe to run when a name or a path holds a space."""
+    return "`" + shlex.join(["paid_job.py", "rejoin", "--job-id", job_id, "--piece", str(piece),
+                             "--model", str(model), "--ledger", str(ledger)]) + "`"
+
+
+def _used(mark: Path) -> JobError:
+    """Say that a quote was already used, and how to find the job it paid for."""
+    known: dict[str, Any] = {}
+    with contextlib.suppress(OSError):
+        for line in mark.read_text(encoding="utf-8", errors="replace").splitlines():
+            row = parse_json(line)
+            known.update(row if isinstance(row, dict) else {})
+    if known.get("job_ids"):
+        found = "To wait for the job it paid for, run: " + " and ".join(
+            _rejoin_command(job_id, known.get("piece"), known.get("model"), known.get("ledger"))
+            for job_id in known["job_ids"]) + "."
+    else:
+        ledger = known.get("ledger") or "that the first command was given"
+        found = ("This script cannot tell which job that was, and it may be running. Look for it "
+                 f"first: in the record {ledger}, where an `unread_reply` line, if there is one, "
+                 "holds what Higgsfield said, and with `higgsfield generate list --json`.")
+    return JobError("This quote has already been used to submit a job, so nothing was submitted "
+                    f"this time. One quote pays for one job. {found} When the person wants one "
+                    "more job, quote it again and ask them again.")
+
+
+def _mark_used(mark: Path, quote: dict[str, Any], ledger: Path) -> None:
+    """Mark a quote as used, just before its job is submitted.
+
+    The file is made only if it does not exist yet, in one step, so of two commands that
+    start together with one quote only one goes on. It stays when this command is stopped.
+    """
+    unwritable = "The mark that this quote has been used cannot be written to {} ({}). {}"
+    advice = "Save the quote in a folder you can write to. Nothing was submitted."
+    try:
+        handle = mark.open("x", encoding="utf-8")
+    except FileExistsError:
+        raise _used(mark) from None
+    except OSError as error:
+        raise JobError(unwritable.format(mark, error, advice)) from None
+    try:
+        with handle:
+            handle.write(json.dumps({
+                "quote_sha256": quote["quote_sha256"], "piece": quote["piece"],
+                "model": quote["model"], "ledger": os.path.abspath(ledger),
+                "marked_at": record.now_utc()}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            mark.unlink()
+        raise JobError(unwritable.format(mark, error, advice)) from None
 
 
 def _load_quote(path: str) -> dict[str, Any]:
@@ -560,6 +723,11 @@ def _load_quote(path: str) -> dict[str, Any]:
                                     ).replace(tzinfo=dt.timezone.utc)
     except ValueError:
         raise JobError(f"The quote at {path} is not complete. {again}") from None
+    # This comes before the age, or an old quote that was used would be answered with
+    # "quote the job again", and the person would pay for a second job.
+    mark = _mark_path(path, quote)
+    if os.path.lexists(mark):
+        raise _used(mark)
     if made - _now() > dt.timedelta(minutes=CLOCK_SLACK_MINUTES):
         raise JobError(f"The quote is dated in the future. {again}")
     if _now() - made > dt.timedelta(minutes=QUOTE_MINUTES):
@@ -567,7 +735,7 @@ def _load_quote(path: str) -> dict[str, Any]:
     return quote
 
 
-def _keep(ledger: Path, rows: list[dict[str, Any]]) -> bool:
+def _keep(ledger: Path, rows: list[dict[str, Any]], lost: str = "The job is not lost.") -> bool:
     """Write lines to the record. A failure is reported with the lines, never raised.
 
     This runs after a job was submitted, so a record that cannot be written must not hide
@@ -576,9 +744,9 @@ def _keep(ledger: Path, rows: list[dict[str, Any]]) -> bool:
     try:
         record.append_rows(ledger, rows)
         return True
-    except (record.RecordError, OSError, UnicodeDecodeError) as error:
-        print(f"WARNING: The record {ledger} could not be written ({error}). The job is not "
-              "lost. Keep the line(s) below and add them to the record by hand.",
+    except (record.RecordError, OSError, UnicodeError) as error:
+        print(f"WARNING: The record {ledger} could not be written ({error}). {lost} "
+              "Keep the line(s) below and add them to the record by hand.",
               file=sys.stderr)
         for row in rows:
             print(json.dumps(row, ensure_ascii=False, sort_keys=True), file=sys.stderr)
@@ -599,9 +767,10 @@ def _plain_row(job_id: str, *, piece: str, model: str, status: str, quoted: floa
 
 def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit: float,
                      quoted: float | None, changes: list[dict[str, Any]],
-                     extra: dict[str, Any] | None = None) -> tuple[str, str, bool]:
+                     extra: dict[str, Any] | None = None,
+                     flags: list[str] | None = None) -> tuple[str, str, bool]:
     """Wait for one job and write what happened. Return the outcome, a detail and whether
-    the record was written."""
+    the record was written. `flags` is the request, when it is known."""
     extra = extra or {}
     code, out, err = call(["generate", "wait", job_id, "--json"], timeout=limit)
     outcome, detail = classify(code, out, err)
@@ -609,6 +778,12 @@ def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit
         # The wait ended cleanly but named no final status, so read the job itself once.
         code, out, err = call(["generate", "get", job_id, "--json"], timeout=120)
         outcome, detail = classify(code, out, err)
+    failure = REAL_FAILURE.search(detail)
+    detail = note = plain_reply("", detail, flags or [])[:300]
+    if flags is None:
+        # The prompt is not known here, so it cannot be taken out of what the tool said. Only
+        # the failure's own words go into the record.
+        note = failure.group(0) if failure else None
     jobs = [job for job in record.job_records(parse_json(out))
             if job.get("id", job.get("job_id")) == job_id] if outcome != "unfinished" else []
     rows: list[dict[str, Any]] = []
@@ -629,7 +804,7 @@ def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit
         status = {"completed": "completed", "failed": "failed"}.get(outcome, "running")
         rows = [_plain_row(job_id, piece=piece, model=model, status=status, quoted=quoted,
                            changes=changes, extra=extra,
-                           note=detail if outcome != "completed" else None)]
+                           note=note if outcome != "completed" else None)]
     recorded = _keep(ledger, rows)
     kept = (f"The job id is kept in {ledger}." if recorded
             else f"The job id is {job_id}; the record could not be written.")
@@ -642,10 +817,40 @@ def _wait_and_record(job_id: str, *, piece: str, model: str, ledger: Path, limit
     else:
         print(f"Job {job_id} has not finished ({detail}). It may still be running, so do not "
               f"submit it again. {kept} To wait for it again, run: "
-              f"paid_job.py rejoin --job-id {job_id} --piece \"{piece}\" --model {model} "
-              f"--ledger {ledger}")
+              f"{_rejoin_command(job_id, piece, model, ledger)}")
     sys.stdout.flush()
     return outcome, detail, recorded
+
+
+def _stop_without_a_job(code: int, out: str, err: str, *, quote: dict[str, Any], ledger: Path,
+                        mark: Path) -> NoReturn:
+    """End a submission that gave no job id.
+
+    Only a clear refusal takes the mark off the quote. After anything else the job may have
+    been accepted, so the mark stays and the reply is written to the record.
+    """
+    refused = refusal(code, out, err, quote["flags"])
+    if refused:
+        try:
+            mark.unlink(missing_ok=True)
+            quote_left = "The quote has not been used."
+        except OSError as error:
+            quote_left = (f"The mark {mark} could not be removed ({error}), so this quote cannot "
+                          "be used. Quote the job again.")
+        raise JobError(f"The job was not accepted: {refused.rstrip(' .')}. Nothing is running. "
+                       f"{quote_left}", EXIT_FAILED)
+    reply = plain_reply(out, err, quote["flags"]) or "no reply"
+    row = {"schema": record.SCHEMA, "event": "unread_reply", "piece": quote["piece"],
+           "model": quote["model"], "quoted_credits": quote["credits"],
+           "quote_sha256": quote["quote_sha256"], "exit_code": code, "reply": reply,
+           "recorded_at": record.now_utc(), "source": "paid-job"}
+    kept = _keep(ledger, [row], lost="The job may have been accepted.")
+    raise JobError(
+        "The script got no job id from the reply to the submission, and the reply is not a clear "
+        f"refusal ({reply[:300]}). The job may have been accepted. Do not submit it again: look "
+        "for it first with `higgsfield generate list --json`, and quote it again only when it is "
+        "not there."
+        + (f" The reply is kept in {ledger}." if kept else ""), EXIT_UNFINISHED)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -670,22 +875,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     piece, model = quote["piece"], quote["model"]
     check_names(piece, model)
     check_ledger(ledger)
-    code, out, err = call(["generate", *(["workflow"] if quote["workflow"] else ["create"]),
-                           model, *quote["flags"], "--json"])
-    ids = [i for i in (job_ids(parse_json(out)) if code == 0 else [])
-           if isinstance(i, str) and i.strip()]
+    if shutil.which(CLI) is None:
+        raise JobError("The higgsfield command-line tool is not installed. Nothing was submitted.")
+    mark = _mark_path(args.quote, quote)
+    _mark_used(mark, quote, ledger)
+    code, out, err, ids = 124, "", "", []
+    try:
+        code, out, err = call(["generate", *(["workflow"] if quote["workflow"] else ["create"]),
+                               model, *quote["flags"], "--json"])
+        ids = [i for i in (job_ids(parse_json(out)) if code == 0 else [])
+               if isinstance(i, str) and i.strip()]
+    except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - the job may be paid for
+        code, err = 124, f"{err}\nThis command stopped before the reply was read " \
+                         f"({type(error).__name__})"
     if not ids:
-        outcome, detail = classify(code, out, err)
-        if outcome == "failed":
-            raise JobError(f"The job was not accepted: {detail}. Nothing is running.", EXIT_FAILED)
-        raise JobError(
-            f"The reply to the submission could not be read ({detail}). The job may have been "
-            "accepted. Do not submit it again: look for it first with "
-            "`higgsfield generate list --json`.", EXIT_UNFINISHED)
+        _stop_without_a_job(code, out, err, quote=quote, ledger=ledger, mark=mark)
     # From here on a job is running and paid for. The ids are printed first, and nothing
     # below may end with EXIT_USAGE, which means "nothing was submitted".
     print(f"Submitted {len(ids)} job(s): {', '.join(ids)}.", flush=True)
     try:
+        # The mark alone stops a second run. The ids only let that run name the job, and they
+        # are already printed, so a failure to add them here is passed over.
+        with contextlib.suppress(OSError), mark.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"job_ids": ids}) + "\n")
         return _follow(ids, quote=quote, ledger=ledger, limit=args.wait_minutes * 60)
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - the ids must survive
         print(f"ERROR: This command stopped early ({type(error).__name__}: {error}). "
@@ -726,7 +938,7 @@ def _follow(ids: list[str], *, quote: dict[str, Any], ledger: Path, limit: float
     for job_id, (quoted, extra) in zip(ids, parts):
         outcome, _, kept = _wait_and_record(
             job_id, piece=piece, model=model, ledger=ledger, limit=limit, quoted=quoted,
-            changes=changes, extra=extra)
+            changes=changes, extra=extra, flags=quote["flags"])
         recorded = recorded and kept
         worst = max(worst, {"completed": 0, "failed": EXIT_FAILED}.get(outcome, EXIT_UNFINISHED))
         if outcome == "failed":

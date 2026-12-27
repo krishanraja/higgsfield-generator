@@ -59,7 +59,7 @@ python3 "$SKILL_DIR/scripts/record_generation.py" summary final.mp4.generations.
 
 | Field | Meaning |
 |---|---|
-| `event` | `generation` for a job, `published` for a public link. |
+| `event` | `generation` for a job, `published` for a public link, `unread_reply` when a job was submitted and the reply gave the script no job id and was not a clear refusal. |
 | `piece` | The name of the piece. |
 | `job_id` | The Higgsfield job id. |
 | `model` | The model id or workflow name. |
@@ -73,8 +73,11 @@ python3 "$SKILL_DIR/scripts/record_generation.py" summary final.mp4.generations.
 | `kind`, `slot`, `result_url`, `note` | Optional: what was made, where it is used, where the result is, and anything worth saying. |
 | `adjustments` | Optional: each setting the model changed, with the value asked for and the value used. |
 | `url`, `published_on` | On a `published` line: the public link and the day it went live. |
+| `reply`, `exit_code`, `quote_sha256` | On an `unread_reply` line: what the tool said, with the prompt and anything secret-shaped taken out, the code it ended with, and the hash of the quote that was used. |
 
-The prompt is not stored.
+No field holds the prompt, and it is taken out of a `reply` or a `note` that `paid_job.py` writes. Part of it can stay there when the tool shortened or reworded it.
+
+An `unread_reply` line has no `job_id` field, because the script could not read one, but its `reply` may still name the job. `summary` does not count it, although the job may have been accepted and paid for. Look for the job with `higgsfield generate list --json` and record it when it is there.
 
 ## Rules
 
