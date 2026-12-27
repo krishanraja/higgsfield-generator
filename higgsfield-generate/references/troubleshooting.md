@@ -1,6 +1,6 @@
 # Troubleshooting
 
-> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes.
+> **Paid jobs.** The `higgsfield generate` commands in this file show a model's or workflow's settings. Do not run one as written: quote and run it with `scripts/paid_job.py`, as `paid-job-safeguards.md` describes. Where this file says to retry, that never means submitting a paid job again after a timeout or any reply that is not a clear refusal: the job may have been accepted, so look for it first with `higgsfield generate list --json`.
 
 ## Authentication
 

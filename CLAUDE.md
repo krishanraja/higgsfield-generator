@@ -129,7 +129,7 @@ For workflows:
 
 ## Paid jobs and the generation record (this copy only)
 
-- Every paid job follows the four safeguards in `higgsfield-generate/references/paid-job-safeguards.md`: media per job type, changed settings shown first, cost quoted first, waiting stopped on a real failure with the job id kept. `higgsfield-generate/scripts/paid_job.py` carries them.
+- Every paid job follows the four safeguards in `higgsfield-generate/references/paid-job-safeguards.md`: media per job type, changed settings shown first, cost quoted first, waiting stopped on a real failure with the job id kept. `higgsfield-generate/scripts/paid_job.py` carries them. One approved quote pays for one job: the script marks the quote before it submits and refuses it a second time.
 - Every generation is recorded with `record_generation.py` (piece, job id, model, credits, time) in `<out>.generations.jsonl` beside the assembly receipt; see `generation-record.md` in either skill. A published piece counts toward the North Star only when its public link is recorded there too.
 - `record_generation.py` and `generation-record.md` live in both `higgsfield-generate` and `higgsfield-faceless-video`, because skills install alone. Change one, copy it to the other; `test_generation_record.py` fails when they differ.
 - The tests use made-up jobs and a stand-in for the CLI. Never test these scripts against the real CLI: that spends credits.

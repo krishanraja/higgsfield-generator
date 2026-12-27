@@ -3,4 +3,6 @@
 *.swo
 # Generation records belong in a piece's working folder, never in this repository.
 *.generations.jsonl
+# So do the files that mark a quote as used: they name a piece and a folder.
+quote-used-*.jsonl
 __pycache__/

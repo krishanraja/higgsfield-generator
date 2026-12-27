@@ -54,7 +54,7 @@ Four safeguards apply to every model and workflow here. `scripts/paid_job.py` in
 
 1. **Media.** Pick the job type and give the media it needs. If one is missing, tell the user the exact message and stop; do not submit to find out.
 2. **Changed settings.** Show every setting the model would change (length, shape, size) before spending. Never change one quietly.
-3. **Cost first.** Run `higgsfield generate cost` (`paid_job.py quote`), say the credits, and submit only what the user agreed to. If no estimate exists, say so before spending.
+3. **Cost first.** Run `higgsfield generate cost` (`paid_job.py quote`), say the credits, and submit only what the user agreed to. One quote pays for one job: the script refuses it a second time. If no estimate exists, say so before spending.
 4. **Failure.** Stop waiting at once on a real failure. On a timeout or lost connection keep the job id and wait again; never submit the same job twice.
 
 ## Discovery guardrail
